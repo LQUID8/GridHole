@@ -2005,6 +2005,17 @@ async function stopServer() {
 }
 
 if (require.main === module) {
+  process.on('unhandledRejection', (reason) => {
+    const msg = reason instanceof Error ? (reason.stack || reason.message) : String(reason);
+    console.error('[unhandledRejection]', msg);
+    try { db.addDiagnostic('ERROR', 'RUNTIME', `Unhandled rejection: ${String(msg).slice(0, 300)}`); } catch { /* ignore */ }
+  });
+  process.on('uncaughtException', (err) => {
+    const msg = err instanceof Error ? (err.stack || err.message) : String(err);
+    console.error('[uncaughtException]', msg);
+    try { db.addDiagnostic('ERROR', 'RUNTIME', `Uncaught exception: ${String(msg).slice(0, 300)}`); } catch { /* ignore */ }
+  });
+
   startServer()
     .then((info) => {
       console.log(`LQUID8 Network Manager listening on http://0.0.0.0:${info.httpPort}`);
