@@ -158,6 +158,10 @@ function initDb(opts = {}) {
     PRAGMA synchronous = NORMAL;
     PRAGMA foreign_keys = ON;
     PRAGMA busy_timeout = 5000;
+    PRAGMA cache_size = -65536;
+    PRAGMA temp_store = MEMORY;
+    PRAGMA mmap_size = 268435456;
+    PRAGMA wal_autocheckpoint = 1000;
   `);
 
   db.exec(`
@@ -262,6 +266,9 @@ function initDb(opts = {}) {
     CREATE INDEX IF NOT EXISTS idx_query_log_client_ts ON query_log(client_ip, timestamp DESC);
     CREATE INDEX IF NOT EXISTS idx_query_log_domain_ts ON query_log(domain, timestamp DESC);
     CREATE INDEX IF NOT EXISTS idx_query_log_status_ts ON query_log(status, timestamp DESC);
+    CREATE INDEX IF NOT EXISTS idx_query_log_ts_status_domain ON query_log(timestamp, status, domain);
+    CREATE INDEX IF NOT EXISTS idx_query_log_ts_client_status ON query_log(timestamp, client_ip, status, id);
+    CREATE INDEX IF NOT EXISTS idx_query_log_ts_type_upstream ON query_log(timestamp, type, status, upstream);
 
     CREATE TABLE IF NOT EXISTS local_dns (
       id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -1216,8 +1223,33 @@ function pruneOldQueries(maxDbDays) {
   const days = Number(maxDbDays);
   if (!Number.isFinite(days) || days <= 0) return 0;
   const cutoff = Date.now() - days * 86400 * 1000;
-  const res = getDb().prepare(`DELETE FROM query_log WHERE timestamp < ?`).run(cutoff);
-  return Number(res.changes);
+  const db = getDb();
+  const stmt = db.prepare(`DELETE FROM query_log WHERE id IN (SELECT id FROM query_log WHERE timestamp < ? LIMIT 10000)`);
+  let total = 0;
+  for (let i = 0; i < 20; i++) {
+    const res = stmt.run(cutoff);
+    const changed = Number(res.changes || 0);
+    total += changed;
+    if (changed < 10000) break;
+  }
+  return total;
+}
+
+let cachedGravityCounts = { ts: 0, grav: 0, anti: 0 };
+
+function getGravityCountsCached(db) {
+  const now = Date.now();
+  if (now - cachedGravityCounts.ts < 30000) {
+    return cachedGravityCounts;
+  }
+  const gravRow = db.prepare(`SELECT COUNT(DISTINCT domain) AS cnt FROM gravity`).get();
+  const antiRow = db.prepare(`SELECT COUNT(DISTINCT domain) AS cnt FROM antigravity`).get();
+  cachedGravityCounts = {
+    ts: now,
+    grav: Number(gravRow?.cnt || 0),
+    anti: Number(antiRow?.cnt || 0)
+  };
+  return cachedGravityCounts;
 }
 
 function getStatsSummary({ hours = 24 } = {}) {
@@ -1241,8 +1273,7 @@ function getStatsSummary({ hours = 24 } = {}) {
   const blockedQueries = Number(qRow?.blocked_queries || 0);
   const percentBlocked = totalQueries > 0 ? Number(((blockedQueries / totalQueries) * 100).toFixed(1)) : 0;
 
-  const gravRow = db.prepare(`SELECT COUNT(DISTINCT domain) AS cnt FROM gravity`).get();
-  const antiRow = db.prepare(`SELECT COUNT(DISTINCT domain) AS cnt FROM antigravity`).get();
+  const { grav: gravCnt, anti: antiCnt } = getGravityCountsCached(db);
   const adlistRow = db.prepare(`SELECT COUNT(*) AS cnt FROM adlist WHERE enabled = 1`).get();
   const allowRulesRow = db.prepare(`SELECT COUNT(*) AS cnt FROM domainlist WHERE enabled = 1 AND type IN (0,2)`).get();
   const denyRulesRow = db.prepare(`SELECT COUNT(*) AS cnt FROM domainlist WHERE enabled = 1 AND type IN (1,3)`).get();
@@ -1282,8 +1313,8 @@ function getStatsSummary({ hours = 24 } = {}) {
     forwarded_queries: Number(qRow?.forwarded_queries || 0),
     unique_domains: Number(qRow?.unique_domains || 0),
     unique_clients: Number(qRow?.unique_clients || 0),
-    domains_being_blocked: Number(gravRow?.cnt || 0),
-    antigravity_domains: Number(antiRow?.cnt || 0),
+    domains_being_blocked: gravCnt,
+    antigravity_domains: antiCnt,
     enabled_lists: Number(adlistRow?.cnt || 0),
     allow_rules: Number(allowRulesRow?.cnt || 0),
     deny_rules: Number(denyRulesRow?.cnt || 0),
@@ -1372,20 +1403,28 @@ function getStatsTop({ hours = 24, limit = 10 } = {}) {
   `).all(since, ...BLOCKED_STATUSES, lim).map((r) => ({ domain: r.domain, count: Number(r.count), status: r.status }));
 
   const topClients = db.prepare(`
-    SELECT q.client_ip,
-           COUNT(*) AS total,
-           SUM(CASE WHEN q.status IN (${blockedListSql}) THEN 1 ELSE 0 END) AS blocked,
+    SELECT c.client_ip,
+           c.total,
+           c.blocked,
            d.id AS device_id,
            COALESCE(NULLIF(d.custom_hostname, ''), NULLIF(d.hostname, ''), '') AS name,
            COALESCE(d.mac, '') AS mac,
            COALESCE(d.vendor, '') AS vendor,
            COALESCE(d.type, '') AS device_type
-    FROM query_log q
-    LEFT JOIN lan_devices d ON (d.ip = q.client_ip OR d.ipv6 = q.client_ip)
-    WHERE q.timestamp >= ?
-    GROUP BY q.client_ip
-    ORDER BY total DESC
-    LIMIT ?
+    FROM (
+      SELECT client_ip,
+             COUNT(*) AS total,
+             SUM(CASE WHEN status IN (${blockedListSql}) THEN 1 ELSE 0 END) AS blocked
+      FROM query_log
+      WHERE timestamp >= ?
+      GROUP BY client_ip
+      ORDER BY total DESC
+      LIMIT ?
+    ) c
+    LEFT JOIN lan_devices d ON d.id = (
+      SELECT id FROM lan_devices WHERE ip = c.client_ip OR ipv6 = c.client_ip LIMIT 1
+    )
+    ORDER BY c.total DESC
   `).all(...BLOCKED_STATUSES, since, lim).map((r) => ({
     client_ip: r.client_ip,
     total: Number(r.total),
