@@ -28,6 +28,7 @@ services:
     image: lquid8-network-manager:latest
     container_name: lquid8-network-manager
     restart: unless-stopped
+    init: true
     # Host networking enables LAN ARP/nmap discovery + direct port 53 DNS + optional DHCP
     network_mode: host
     cap_add:
