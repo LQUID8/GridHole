@@ -868,6 +868,17 @@
         } catch { /* ignore */ }
         return;
       }
+      if (uptimeTab === 'docker' || uptimeTab === 'wan' || uptimeTab === 'dns') {
+        const ms = uptimeTab === 'docker' ? 5000 : 10000;
+        uptimeTickTimer = setInterval(async () => {
+          if (LQ.state.route !== 'uptime' || !liveEnabled) {
+            if (LQ.state.route !== 'uptime') stopUptimeLive();
+            return;
+          }
+          await v.uptime(el);
+        }, ms);
+        return;
+      }
       if (uptimeTab !== 'targets') return;
       try {
         uptimeStream = new EventSource('/api/uptime/stream?hours=24');
