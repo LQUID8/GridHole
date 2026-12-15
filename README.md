@@ -59,12 +59,16 @@ See every device on your LAN, what DNS queries each device is making in real tim
 - **Snapshots & Diffs**: Capture network inventory snapshots and diff `Added`, `Removed`, and `Changed` devices, or download a self-contained HTML Network & DNS Report.
 - **Webhook Alerts**: Native payloads for Discord, Slack, Telegram, ntfy, and Home Assistant/JSON on `device.new`, `device.unexpected`, `device.missing`, and `device.moved`.
 
+### Stability & Performance Architecture
+- **High-Throughput SQLite Engine**: Tuned WAL mode (`64 MB` page cache, `256 MB` mmap, `MEMORY` temp store) with covering indexes on `query_log` for fast dashboard aggregations even across 600k+ logged queries, plus batched log pruning (`10,000` rows/batch) and cached gravity counts.
+- **Process & Container Hardening**: Global `unhandledRejection` / `uncaughtException` runtime guards and `init: true` in `portainer-stack.yml` to reap child processes cleanly.
+
 ---
 
 ## Deploying on Portainer / Docker Compose
 
 ### Method 1: Deploy from Git Repository (Recommended)
-1. Push `LQUID8-Network-Manager` to your Git repository (GitHub, GitLab, or Gitea).
+1. Push `LQUID8-Network-Manager` (GridHole by LQUID8) to your Git repository (GitHub, GitLab, or Gitea).
 2. In **Portainer** -> **Stacks** -> **+ Add stack** -> **Repository**.
 3. Enter your repository URL and set **Compose path** to `portainer-stack.yml`.
 4. Adjust `PORT` (default `8085` in `portainer-stack.yml`), `DNS_PORT`, `DNS_BIND`, and `TZ` if needed.
