@@ -345,7 +345,9 @@
 
   /* ==================== Newly Observed / Threat Domains & Audit Log ==================== */
   let nodSuspiciousOnly = false;
+  let threatLiveTimer = null;
   v['threat-audit'] = async function (el) {
+    if (threatLiveTimer) { clearInterval(threatLiveTimer); threatLiveTimer = null; }
     const [{ domains }, { events }] = await Promise.all([
       LQ.api('GET', `/api/security/observed?suspicious=${nodSuspiciousOnly}&limit=100`),
       LQ.api('GET', '/api/audit?limit=150')
@@ -354,7 +356,10 @@
     el.innerHTML = `
       <div class="page-header">
         <div>
-          <h2>Threat Intelligence &amp; Admin Audit Log</h2>
+          <div class="row-gap">
+            <h2>Threat Intelligence &amp; Admin Audit Log</h2>
+            <span class="pill pill-green"><span class="dot dot-green"></span> Live (5s)</span>
+          </div>
           <div class="page-sub">Newly observed &amp; high-entropy/DGA-like domains seen on your LAN plus full admin activity trail</div>
         </div>
       </div>
@@ -413,5 +418,15 @@
         LQ.toast(`Blocked ${b.dataset.dom}`, 'success');
       };
     });
+    threatLiveTimer = setInterval(() => {
+      if (LQ.state.route !== 'threat-audit' || !document.getElementById('nod-susp')) {
+        clearInterval(threatLiveTimer);
+        threatLiveTimer = null;
+        return;
+      }
+      v['threat-audit'](el);
+    }, 5000);
+  };
+
   };
 })(window.LQ);
