@@ -5,10 +5,12 @@
 
   let lanFilter = { status: 'all', search: '', type: '', group: '', location: '' };
   let scanPollTimer = null;
+  let lanLiveTimer = null;
 
   /* ==================== LAN Devices (Network Inventory + DNS Fusion) ==================== */
   v['lan-devices'] = async function (el) {
     if (scanPollTimer) { clearInterval(scanPollTimer); scanPollTimer = null; }
+    if (lanLiveTimer) { clearInterval(lanLiveTimer); lanLiveTimer = null; }
 
     const data = await LQ.api('GET', '/api/lan/devices');
     const allDevs = data.devices || [];
@@ -40,7 +42,10 @@
     el.innerHTML = `
       <div class="page-header">
         <div>
-          <h2>LAN Devices &amp; Per-Device DNS Activity</h2>
+          <div class="row-gap">
+            <h2>LAN Devices &amp; Per-Device DNS Activity</h2>
+            <span class="pill pill-green"><span class="dot dot-green"></span> Live (5s)</span>
+          </div>
           <div class="page-sub">Live LAN device inventory merged with DNS queries and blocked domains</div>
         </div>
         <div class="row-gap">
@@ -219,6 +224,19 @@
         LQ.openDeviceInspector(Number(btn.dataset.inspectBtn));
       };
     });
+
+    lanLiveTimer = setInterval(() => {
+      if (LQ.state.route !== 'lan-devices' || !document.getElementById('lan-search')) {
+        clearInterval(lanLiveTimer);
+        lanLiveTimer = null;
+        return;
+      }
+      const activeEl = document.activeElement;
+      if (activeEl && (activeEl.id === 'lan-search' || activeEl.tagName === 'SELECT')) return;
+      if (!document.getElementById('drawer-root')?.innerHTML && !document.getElementById('modal-root')?.innerHTML) {
+        v['lan-devices'](el);
+      }
+    }, 5000);
   };
 
   /* ==================== Slide-Over Device Inspector Drawer ==================== */
