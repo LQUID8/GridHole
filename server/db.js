@@ -293,6 +293,15 @@ function initDb(opts = {}) {
       comment TEXT DEFAULT ''
     );
 
+    CREATE TABLE IF NOT EXISTS local_app_routes (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      domain TEXT UNIQUE NOT NULL,
+      target_url TEXT NOT NULL,
+      enabled INTEGER NOT NULL DEFAULT 1,
+      comment TEXT DEFAULT '',
+      created_at INTEGER NOT NULL DEFAULT (cast(strftime('%s', 'now') as int))
+    );
+
     CREATE TABLE IF NOT EXISTS dhcp_static_leases (
       id INTEGER PRIMARY KEY AUTOINCREMENT,
       mac TEXT UNIQUE NOT NULL,

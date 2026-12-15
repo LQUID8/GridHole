@@ -1720,6 +1720,48 @@
             </table>
           </div>
         </div>
+      </div>
+
+      <div class="card stack-md">
+        <div>
+          <div class="row-gap">
+            <h3 class="card-title" style="margin-bottom:2px;">Docker &amp; Local App URL Routes (A-Record + Reverse Proxy)</h3>
+            <span class="pill ${proxy80Active ? 'pill-green' : 'pill-amber'}">${proxy80Active ? 'Port 80 Active (No Port Needed)' : `Port 80 Busy on Host (Using ${portSuffix || ':80'})`}</span>
+          </div>
+          <div class="small-text muted">Map a custom URL (like <code>portainer.lan</code>) to a Docker address (like <code>http://192.168.68.100:9000/</code>). Automatically creates the DNS A-Record and proxies traffic.${proxy80Active ? '' : ' Free port 80 on the host to drop the port number completely.'}</div>
+        </div>
+        <form id="lroute-form" class="form-grid">
+          <label class="field">Custom Name / Domain
+            <div class="row-gap" style="gap:6px;flex-wrap:nowrap;">
+              <input type="text" id="lroute-dom" required placeholder="portainer" style="flex:1;min-width:110px;">
+              <select id="lroute-tld" style="width:auto;min-width:130px;">
+                ${TLD_PRESETS.map((p) => `<option value="${LQ.esc(p.ext)}" ${p.ext === defaultTld ? 'selected' : ''}>${LQ.esc(p.label)}</option>`).join('')}
+              </select>
+              <button class="btn btn-xs" id="lroute-set-def" type="button" title="Save selected suffix as your default">Set Default</button>
+            </div>
+            <div class="small-text muted mono" id="lroute-preview" style="margin-top:4px;"></div>
+          </label>
+          <label class="field">Target Docker URL<input type="text" id="lroute-url" required placeholder="http://192.168.68.100:9000/"></label>
+          <label class="field">Note (optional)<input type="text" id="lroute-note" placeholder="Portainer Web UI"></label>
+          <div style="display:flex;align-items:flex-end;"><button class="btn btn-primary btn-sm" type="submit">Add App Route</button></div>
+        </form>
+        <div class="table-wrap">
+          <table>
+            <thead><tr><th>Custom URL</th><th>Target Docker URL</th><th>Note</th><th></th></tr></thead>
+            <tbody>
+              ${appRoutes.length ? appRoutes.map((r) => {
+                const customHref = `${window.location.protocol}//${r.domain}${portSuffix}/`;
+                return `
+                  <tr>
+                    <td class="mono"><a href="${LQ.esc(customHref)}" target="_blank" rel="noopener noreferrer">${LQ.esc(customHref)} &#8599;</a></td>
+                    <td class="mono small-text"><a href="${LQ.esc(r.target_url)}" target="_blank" rel="noopener noreferrer">${LQ.esc(r.target_url)}</a></td>
+                    <td class="small-text muted">${LQ.esc(r.comment || '-')}</td>
+                    <td><button class="btn btn-xs btn-danger" data-del-lroute="${r.id}">Delete</button></td>
+                  </tr>`;
+              }).join('') : '<tr><td colspan="4" class="muted">No Docker / Local App URL routes configured yet.</td></tr>'}
+            </tbody>
+          </table>
+        </div>
       </div>`;
 
     document.getElementById('dhcp-cfg-form').onsubmit = async (e) => {
