@@ -384,7 +384,12 @@
                   <td>${d.suspicious ? `<span class="pill pill-red">${LQ.esc(d.reason)}</span>` : '<span class="pill">New</span>'}</td>
                   <td>${LQ.fmtNum(d.hits)}</td>
                   <td class="small-text muted">${LQ.fmtRelTime(d.first_seen)}</td>
-                  <td><button class="btn btn-xs btn-danger nod-blk" data-dom="${LQ.esc(d.domain)}">Block</button></td>
+                  <td>
+                    <div class="row-gap">
+                      <button class="btn btn-xs nod-vt" data-dom="${LQ.esc(d.domain)}" type="button">VT</button>
+                      <button class="btn btn-xs btn-danger nod-blk" data-dom="${LQ.esc(d.domain)}" type="button">Block</button>
+                    </div>
+                  </td>
                 </tr>`).join('') : '<tr><td colspan="7" class="muted">No newly observed domains matching this filter yet.</td></tr>'}
             </tbody>
           </table>
@@ -418,6 +423,13 @@
         LQ.toast(`Blocked ${b.dataset.dom}`, 'success');
       };
     });
+    el.querySelectorAll('.nod-vt').forEach((b) => {
+      b.onclick = () => {
+        LQ.state.vtPrefill = b.dataset.dom;
+        LQ.navigate('virustotal');
+      };
+    });
+
     threatLiveTimer = setInterval(() => {
       if (LQ.state.route !== 'threat-audit' || !document.getElementById('nod-susp')) {
         clearInterval(threatLiveTimer);
@@ -426,6 +438,272 @@
       }
       v['threat-audit'](el);
     }, 5000);
+  };
+
+  /* ==================== VirusTotal Scanner Integration ==================== */
+  v.virustotal = async function (el) {
+    const cfg = await LQ.api('GET', '/api/virustotal/status').catch(() => ({ configured: false, maskedKey: '' }));
+    const prefill = LQ.state.vtPrefill || '';
+    LQ.state.vtPrefill = null;
+
+    el.innerHTML = `
+      <div class="page-header">
+        <div>
+          <h2>VirusTotal Scanner</h2>
+          <div class="page-sub">Scan files (up to 650 MB), URLs, domains, IPs, and file hashes directly inside GridHole via VirusTotal API v3</div>
+        </div>
+        <div class="row-gap">
+          <span class="pill ${cfg.configured ? 'pill-green' : 'pill-amber'}" id="vt-cfg-pill">
+            ${cfg.configured ? `API Key Active (${LQ.esc(cfg.maskedKey)})` : 'API Key Required'}
+          </span>
+          <a class="btn btn-sm" href="https://www.virustotal.com/gui/home/upload" target="_blank" rel="noopener noreferrer">Open VirusTotal Web &#8599;</a>
+        </div>
+      </div>
+
+      ${LQ.isAdmin() ? `
+        <div class="card">
+          <form id="vt-key-form" class="row-gap" style="align-items:flex-end;flex-wrap:wrap;">
+            <label class="field" style="flex:1;min-width:260px;">
+              VirusTotal API v3 Key (<a href="https://www.virustotal.com/gui/my-apikey" target="_blank" rel="noopener noreferrer">Get free key &#8599;</a>)
+              <input type="password" id="vt-api-key" placeholder="${cfg.configured ? 'Configured (' + LQ.esc(cfg.maskedKey) + ') — paste new key to replace' : 'Paste your 64-character VirusTotal API key'}">
+            </label>
+            <button class="btn btn-primary btn-sm" type="submit">Save API Key</button>
+          </form>
+        </div>
+      ` : ''}
+
+      <div class="grid-2">
+        <div class="card stack-md">
+          <div>
+            <h3 class="card-title" style="margin-bottom:2px;">Scan URL, Domain, IP, or Hash</h3>
+            <div class="small-text muted">Auto-detects URLs, domains, IPv4/IPv6, MD5, SHA-1, and SHA-256</div>
+          </div>
+          <form id="vt-lookup-form" class="stack-sm">
+            <label class="field">Indicator
+              <input type="text" id="vt-query" value="${LQ.esc(prefill)}" required placeholder="e.g. suspicious-domain.com, https://..., 1.2.3.4, or SHA-256">
+            </label>
+            <div class="row-gap">
+              <button class="btn btn-primary btn-sm" id="vt-lookup-btn" type="submit">Analyze Indicator</button>
+            </div>
+          </form>
+        </div>
+
+        <div class="card stack-md">
+          <div>
+            <h3 class="card-title" style="margin-bottom:2px;">Upload &amp; Scan File</h3>
+            <div class="small-text muted">Checks SHA-256 first, or uploads files (up to 650 MB via VirusTotal API)</div>
+          </div>
+          <form id="vt-upload-form" class="stack-sm">
+            <div id="vt-dropzone" style="border:2px dashed var(--border);border-radius:12px;padding:18px 14px;text-align:center;cursor:pointer;background:var(--surface-2);transition:border-color 0.15s,background 0.15s;">
+              <div id="vt-drop-label" style="font-weight:600;">Drop a file here to scan, or click to choose</div>
+              <div class="small-text muted" id="vt-drop-sub">Max 650 MB &bull; SHA-256 checked locally before upload</div>
+              <input type="file" id="vt-file-input" style="display:none;">
+            </div>
+            <div class="row-gap" style="justify-content:space-between;align-items:center;">
+              <label class="inline-check small-text">
+                <input type="checkbox" id="vt-force-upload"> Force fresh upload (skip hash cache)
+              </label>
+              <button class="btn btn-primary btn-sm" id="vt-upload-btn" type="submit">Scan File</button>
+            </div>
+          </form>
+        </div>
+      </div>
+
+      <div id="vt-result-root"></div>`;
+
+    const resultRoot = document.getElementById('vt-result-root');
+
+    function renderResult(r) {
+      if (!r) return;
+      const st = r.stats || {};
+      const total = (st.malicious || 0) + (st.suspicious || 0) + (st.harmless || 0) + (st.undetected || 0);
+      const verdictPill = st.malicious > 0
+        ? `<span class="pill pill-red">${st.malicious} Malicious</span>`
+        : (st.suspicious > 0
+          ? `<span class="pill pill-amber">${st.suspicious} Suspicious</span>`
+          : (r.status === 'queued'
+            ? '<span class="pill pill-blue">Scanning in progress...</span>'
+            : `<span class="pill pill-green">Clean (${st.harmless || 0}/${total})</span>`));
+
+      const cats = Object.values(r.categories || {});
+      const metaBits = [
+        r.type ? `Type: ${r.type.toUpperCase()}` : '',
+        r.meaningful_name ? `Name: ${r.meaningful_name}` : '',
+        r.as_owner ? `ASN: ${r.as_owner}` : '',
+        r.country ? `Country: ${r.country}` : '',
+        r.registrar ? `Registrar: ${r.registrar}` : '',
+        cats.length ? `Categories: ${cats.slice(0, 4).join(', ')}` : ''
+      ].filter(Boolean);
+
+      const engines = Array.isArray(r.engines) ? r.engines : [];
+      resultRoot.innerHTML = `
+        <div class="card stack-md">
+          <div class="card-header" style="margin-bottom:0;">
+            <div>
+              <h3 class="card-title" style="margin-bottom:2px;">${LQ.esc(r.query || r.sha256 || 'Analysis Report')}</h3>
+              <div class="small-text muted">${LQ.esc(metaBits.join(' • ') || 'VirusTotal v3 Report')}</div>
+            </div>
+            <div class="row-gap">
+              ${verdictPill}
+              ${r.guiUrl ? `<a class="btn btn-xs" href="${LQ.esc(r.guiUrl)}" target="_blank" rel="noopener noreferrer">Full VT Report &#8599;</a>` : ''}
+            </div>
+          </div>
+
+          <div class="stats-grid" style="grid-template-columns:repeat(auto-fit,minmax(130px,1fr));">
+            <div class="stat-card"><div class="stat-label">Malicious</div><div class="stat-value" style="color:${st.malicious > 0 ? 'var(--danger)' : 'var(--text)'};">${st.malicious || 0}</div></div>
+            <div class="stat-card"><div class="stat-label">Suspicious</div><div class="stat-value" style="color:${st.suspicious > 0 ? 'var(--warning)' : 'var(--text)'};">${st.suspicious || 0}</div></div>
+            <div class="stat-card"><div class="stat-label">Harmless</div><div class="stat-value" style="color:var(--accent);">${st.harmless || 0}</div></div>
+            <div class="stat-card"><div class="stat-label">Undetected</div><div class="stat-value">${st.undetected || 0}</div></div>
+          </div>
+
+          ${engines.length ? `
+            <div class="table-wrap">
+              <table>
+                <thead><tr><th>Security Vendor</th><th>Category</th><th>Detection</th></tr></thead>
+                <tbody>
+                  ${engines.map((e) => {
+                    const cls = e.category === 'malicious' ? 'pill-red' : (e.category === 'suspicious' ? 'pill-amber' : (e.category === 'harmless' ? 'pill-green' : ''));
+                    return `
+                      <tr>
+                        <td><strong>${LQ.esc(e.engine)}</strong></td>
+                        <td><span class="pill ${cls}">${LQ.esc(e.category)}</span></td>
+                        <td class="mono small-text">${LQ.esc(e.result || '-')}</td>
+                      </tr>`;
+                  }).join('')}
+                </tbody>
+              </table>
+            </div>
+          ` : ''}
+        </div>`;
+    }
+
+    async function pollAnalysisIfQueued(initial) {
+      renderResult(initial);
+      if (initial.status !== 'queued' || !initial.analysisId) return;
+      for (let i = 0; i < 12; i++) {
+        await new Promise((r) => setTimeout(r, 3000));
+        if (LQ.state.route !== 'virustotal') return;
+        const next = await LQ.api('GET', `/api/virustotal/analyses/${encodeURIComponent(initial.analysisId)}`).catch(() => null);
+        if (!next) break;
+        renderResult(next);
+        if (next.status === 'completed') break;
+      }
+    }
+
+    const keyForm = document.getElementById('vt-key-form');
+    if (keyForm) {
+      keyForm.onsubmit = async (e) => {
+        e.preventDefault();
+        try {
+          const apiKey = document.getElementById('vt-api-key').value.trim();
+          const saved = await LQ.api('PUT', '/api/virustotal/config', { apiKey });
+          const pill = document.getElementById('vt-cfg-pill');
+          if (pill) {
+            pill.className = `pill ${saved.configured ? 'pill-green' : 'pill-amber'}`;
+            pill.textContent = saved.configured ? `API Key Active (${saved.maskedKey})` : 'API Key Required';
+          }
+          document.getElementById('vt-api-key').value = '';
+          LQ.toast(saved.configured ? 'VirusTotal API key saved' : 'VirusTotal API key cleared', 'success');
+        } catch (err) {
+          LQ.toast(err.message || 'Failed to save API key', 'error');
+        }
+      };
+    }
+
+    const runLookup = async (query) => {
+      const btn = document.getElementById('vt-lookup-btn');
+      btn.disabled = true;
+      btn.textContent = 'Analyzing...';
+      try {
+        const res = await LQ.api('POST', '/api/virustotal/lookup', { query });
+        await pollAnalysisIfQueued(res);
+      } catch (err) {
+        resultRoot.innerHTML = `<div class="form-error">${LQ.esc(err.message)}</div>`;
+      } finally {
+        btn.disabled = false;
+        btn.textContent = 'Analyze Indicator';
+      }
+    };
+
+    document.getElementById('vt-lookup-form').onsubmit = async (e) => {
+      e.preventDefault();
+      await runLookup(document.getElementById('vt-query').value.trim());
+    };
+
+    let selectedFile = null;
+    const dropzone = document.getElementById('vt-dropzone');
+    const fileInput = document.getElementById('vt-file-input');
+    const dropLabel = document.getElementById('vt-drop-label');
+    const dropSub = document.getElementById('vt-drop-sub');
+
+    const scanFile = async (file) => {
+      if (!file) {
+        LQ.toast('Select or drop a file first', 'error');
+        return;
+      }
+      if (file.size > 650 * 1024 * 1024) {
+        resultRoot.innerHTML = '<div class="form-error">File exceeds VirusTotal\'s 650 MB maximum upload limit.</div>';
+        return;
+      }
+      const btn = document.getElementById('vt-upload-btn');
+      btn.disabled = true;
+      btn.textContent = 'Uploading...';
+      try {
+        const force = document.getElementById('vt-force-upload').checked;
+        const resp = await fetch(`/api/virustotal/upload?force=${force}`, {
+          method: 'POST',
+          headers: { 'X-File-Name': file.name, 'Content-Type': 'application/octet-stream' },
+          body: file
+        });
+        const data = await resp.json();
+        if (!resp.ok) throw new Error(data.error || `HTTP ${resp.status}`);
+        await pollAnalysisIfQueued(data);
+      } catch (err) {
+        resultRoot.innerHTML = `<div class="form-error">${LQ.esc(err.message)}</div>`;
+      } finally {
+        btn.disabled = false;
+        btn.textContent = 'Scan File';
+      }
+    };
+
+    const setPickedFile = (file) => {
+      selectedFile = file || null;
+      if (selectedFile && dropLabel && dropSub) {
+        const mb = (selectedFile.size / (1024 * 1024)).toFixed(2);
+        dropLabel.textContent = selectedFile.name;
+        dropSub.textContent = `${mb} MB • Ready`;
+      }
+    };
+
+    if (dropzone && fileInput) {
+      dropzone.onclick = () => fileInput.click();
+      fileInput.onchange = () => setPickedFile(fileInput.files && fileInput.files[0]);
+      dropzone.ondragover = (e) => {
+        e.preventDefault();
+        dropzone.style.borderColor = 'var(--primary)';
+      };
+      dropzone.ondragleave = () => {
+        dropzone.style.borderColor = 'var(--border)';
+      };
+      dropzone.ondrop = async (e) => {
+        e.preventDefault();
+        dropzone.style.borderColor = 'var(--border)';
+        const file = e.dataTransfer?.files?.[0];
+        if (file) {
+          setPickedFile(file);
+          await scanFile(file);
+        }
+      };
+    }
+
+    document.getElementById('vt-upload-form').onsubmit = async (e) => {
+      e.preventDefault();
+      await scanFile(selectedFile || (fileInput.files && fileInput.files[0]));
+    };
+
+    if (prefill && cfg.configured) {
+      await runLookup(prefill);
+    }
   };
 
   };

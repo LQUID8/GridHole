@@ -32,6 +32,7 @@ const dockerMonitor = require('./dockerMonitor');
 const dnsBenchmark = require('./dnsBenchmark');
 const wanMonitor = require('./wanMonitor');
 const hostMonitor = require('./hostMonitor');
+const virusTotal = require('./virusTotal');
 
 let httpServer = null;
 let maintenanceTimer = null;
@@ -1831,6 +1832,49 @@ function createApp() {
   app.delete('/api/security/observed', auth.requireAdmin, (req, res) => {
     db.clearObservedDomains();
     res.json({ ok: true });
+  });
+
+  // ==================== VirusTotal Integration ====================
+
+  app.get('/api/virustotal/status', (req, res) => {
+    res.json(virusTotal.getConfigStatus());
+  });
+
+  app.put('/api/virustotal/config', auth.requireAdmin, (req, res) => {
+    res.json(virusTotal.setApiKey(req.body?.apiKey || ''));
+  });
+
+  app.post('/api/virustotal/lookup', async (req, res) => {
+    try {
+      const result = await virusTotal.lookupIndicator(req.body?.query || '');
+      res.json(result);
+    } catch (err) {
+      res.status(err.status || 500).json({ error: err.message });
+    }
+  });
+
+  app.post('/api/virustotal/upload', express.raw({ type: '*/*', limit: '650mb' }), async (req, res) => {
+    try {
+      const buf = Buffer.isBuffer(req.body) ? req.body : Buffer.alloc(0);
+      if (buf.length === 0) {
+        return res.status(400).json({ error: 'Empty file upload' });
+      }
+      const filename = String(req.headers['x-file-name'] || 'upload.bin').slice(0, 180);
+      const force = req.query.force === 'true';
+      const result = await virusTotal.uploadFile(buf, filename, force);
+      res.json(result);
+    } catch (err) {
+      res.status(err.status || 500).json({ error: err.message });
+    }
+  });
+
+  app.get('/api/virustotal/analyses/:id', async (req, res) => {
+    try {
+      const result = await virusTotal.getAnalysis(req.params.id);
+      res.json(result);
+    } catch (err) {
+      res.status(err.status || 500).json({ error: err.message });
+    }
   });
 
   // ==================== CSV & JSON Data Exports ====================

@@ -75,6 +75,9 @@ const DEFAULT_SETTINGS = {
   ddns: {
     checkIntervalMinutes: 15
   },
+  virustotal: {
+    apiKey: ''
+  },
   ui: {
     theme: 'dark',
     setupCompleted: false
