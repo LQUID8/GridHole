@@ -33,6 +33,7 @@ const dnsBenchmark = require('./dnsBenchmark');
 const wanMonitor = require('./wanMonitor');
 const hostMonitor = require('./hostMonitor');
 const virusTotal = require('./virusTotal');
+const portWatcher = require('./portWatcher');
 
 let httpServer = null;
 let maintenanceTimer = null;
@@ -52,6 +53,7 @@ function triggerAutoGravityIfEnabled() {
 function createApp() {
   const app = express();
   app.disable('x-powered-by');
+
   app.use(express.json({ limit: '15mb' }));
   app.use(cookieParser());
 
@@ -1834,6 +1836,42 @@ function createApp() {
     res.json({ ok: true });
   });
 
+  // ==================== Security Guard & Open-Port Watcher ====================
+
+  app.get('/api/security/guard', (req, res) => {
+    res.json(portWatcher.getSecurityGuardOverview());
+  });
+
+  app.post('/api/security/guard/scan', auth.requireAdmin, async (req, res) => {
+    try {
+      const overview = await portWatcher.runPortWatchScan({ includeWan: req.body?.includeWan !== false });
+      res.json(overview);
+    } catch (err) {
+      res.status(500).json({ error: err.message });
+    }
+  });
+
+  app.post('/api/security/guard/targets', auth.requireAdmin, (req, res) => {
+    try {
+      const created = db.upsertPortWatchTarget(req.body || {});
+      res.status(201).json(created);
+    } catch (err) {
+      res.status(400).json({ error: err.message });
+    }
+  });
+
+  app.post('/api/security/guard/targets/:id/trust', auth.requireAdmin, (req, res) => {
+    const updated = portWatcher.trustTargetPorts(req.params.id);
+    if (!updated) return res.status(404).json({ error: 'Target not found' });
+    res.json(updated);
+  });
+
+  app.delete('/api/security/guard/targets/:id', auth.requireAdmin, (req, res) => {
+    const ok = db.deletePortWatchTarget(req.params.id);
+    if (!ok) return res.status(404).json({ error: 'Target not found' });
+    res.json({ ok: true });
+  });
+
   // ==================== VirusTotal Integration ====================
 
   app.get('/api/virustotal/status', (req, res) => {
@@ -2008,6 +2046,7 @@ async function startServer(opts = {}) {
     dnsBenchmark.startDnsBenchmark();
     wanMonitor.startWanMonitor();
     hostMonitor.startHostMonitor();
+    portWatcher.startPortWatcher();
     startMaintenanceTimer();
   }
 
@@ -2038,6 +2077,7 @@ async function stopServer() {
   dnsBenchmark.stopDnsBenchmark();
   wanMonitor.stopWanMonitor();
   hostMonitor.stopHostMonitor();
+  portWatcher.stopPortWatcher();
   stopMaintenanceTimer();
   await unboundManager.stopUnbound();
   await dhcpManager.stopDhcp();

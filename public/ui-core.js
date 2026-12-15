@@ -836,6 +836,7 @@ window.LQ = window.LQ || {};
       items: [
         { id: 'app-blockers', label: 'Apps & SafeSearch', icon: 'lists' },
         { id: 'dns-security', label: 'Unbound & Bypass Guard', icon: 'diag' },
+        { id: 'security-guard', label: 'Port & Exposure Guard', icon: 'diag' },
         { id: 'threat-audit', label: 'Threat & Audit Log', icon: 'diag' },
         { id: 'virustotal', label: 'VirusTotal Scanner', icon: 'diag' },
         { id: 'groups', label: 'Groups', icon: 'groups' },

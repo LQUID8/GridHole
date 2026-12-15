@@ -568,6 +568,18 @@ function initDb(opts = {}) {
       public_ip TEXT DEFAULT ''
     );
     CREATE INDEX IF NOT EXISTS idx_wan_inc_started ON wan_incidents(started_at DESC, id DESC);
+
+    CREATE TABLE IF NOT EXISTS port_watch_targets (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      name TEXT NOT NULL,
+      host TEXT UNIQUE NOT NULL,
+      kind TEXT NOT NULL DEFAULT 'lan',
+      baseline_ports TEXT NOT NULL DEFAULT '[]',
+      last_open_ports TEXT NOT NULL DEFAULT '[]',
+      new_ports TEXT NOT NULL DEFAULT '[]',
+      last_checked INTEGER,
+      enabled INTEGER NOT NULL DEFAULT 1
+    );
   `);
 
   // Safe schema migration for mdns_services_json and TOTP 2FA columns
@@ -2741,6 +2753,59 @@ function clearWanIncidents() {
   getDb().prepare(`DELETE FROM wan_incidents`).run();
 }
 
+function parseJsonArr(raw) {
+  try {
+    const v = JSON.parse(raw || '[]');
+    return Array.isArray(v) ? v : [];
+  } catch {
+    return [];
+  }
+}
+
+function listPortWatchTargets() {
+  return getDb().prepare(`SELECT * FROM port_watch_targets ORDER BY kind DESC, name ASC`).all().map((r) => ({
+    ...r,
+    baseline_ports: parseJsonArr(r.baseline_ports),
+    last_open_ports: parseJsonArr(r.last_open_ports),
+    new_ports: parseJsonArr(r.new_ports),
+    enabled: Boolean(r.enabled)
+  }));
+}
+
+function upsertPortWatchTarget({ name, host, kind = 'lan', baseline_ports = null }) {
+  const db = getDb();
+  const cleanHost = String(host || '').trim();
+  const cleanName = String(name || cleanHost).trim();
+  if (!cleanHost) throw new Error('Host is required');
+  const existing = db.prepare(`SELECT * FROM port_watch_targets WHERE host = ?`).get(cleanHost);
+  if (existing) {
+    db.prepare(`UPDATE port_watch_targets SET name = ?, kind = ? WHERE id = ?`).run(cleanName, kind, existing.id);
+    return listPortWatchTargets().find((t) => t.id === existing.id);
+  }
+  const baseJson = JSON.stringify(Array.isArray(baseline_ports) ? baseline_ports : []);
+  const res = db.prepare(`INSERT INTO port_watch_targets (name, host, kind, baseline_ports, last_open_ports, new_ports, enabled) VALUES (?, ?, ?, ?, '[]', '[]', 1)`)
+    .run(cleanName, cleanHost, kind, baseJson);
+  return listPortWatchTargets().find((t) => t.id === Number(res.lastInsertRowid));
+}
+
+function updatePortWatchScan(id, { baseline_ports, last_open_ports, new_ports, last_checked }) {
+  const db = getDb();
+  const sets = [];
+  const params = [];
+  if (baseline_ports !== undefined) { sets.push('baseline_ports = ?'); params.push(JSON.stringify(baseline_ports)); }
+  if (last_open_ports !== undefined) { sets.push('last_open_ports = ?'); params.push(JSON.stringify(last_open_ports)); }
+  if (new_ports !== undefined) { sets.push('new_ports = ?'); params.push(JSON.stringify(new_ports)); }
+  if (last_checked !== undefined) { sets.push('last_checked = ?'); params.push(Number(last_checked)); }
+  if (!sets.length) return;
+  params.push(Number(id));
+  db.prepare(`UPDATE port_watch_targets SET ${sets.join(', ')} WHERE id = ?`).run(...params);
+}
+
+function deletePortWatchTarget(id) {
+  const res = getDb().prepare(`DELETE FROM port_watch_targets WHERE id = ?`).run(Number(id));
+  return res.changes > 0;
+}
+
 module.exports = {
   DEFAULT_SETTINGS,
   BLOCKED_STATUSES,
@@ -2885,5 +2950,9 @@ module.exports = {
   getOpenWanOutage,
   closeWanIncident,
   listWanIncidents,
-  clearWanIncidents
+  clearWanIncidents,
+  listPortWatchTargets,
+  upsertPortWatchTarget,
+  updatePortWatchScan,
+  deletePortWatchTarget
 };

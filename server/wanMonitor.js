@@ -119,6 +119,7 @@ function stopWanMonitor() {
 }
 
 module.exports = {
+  fetchCurrentPublicIp,
   handleWanProbeResult,
   checkPublicIpChange,
   getLastKnownPublicIp: () => lastKnownPublicIp,

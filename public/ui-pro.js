@@ -706,5 +706,180 @@
     }
   };
 
+  /* ==================== Port & Exposure Guard (Home Security Hardening) ==================== */
+  let guardLiveTimer = null;
+  v['security-guard'] = async function (el) {
+    if (guardLiveTimer) { clearInterval(guardLiveTimer); guardLiveTimer = null; }
+    const data = await LQ.api('GET', '/api/security/guard');
+    const posture = data.posture || { score: 0, passed: 0, total: 0, checks: [] };
+    const wan = data.wan || { publicIp: '', openPorts: [], open_details: [], checkedAt: null };
+    const targets = data.targets || [];
+    const scoreCol = posture.score >= 85 ? 'var(--accent)' : (posture.score >= 60 ? 'var(--warning)' : 'var(--danger)');
+
+    el.innerHTML = `
+      <div class="page-header">
+        <div>
+          <div class="row-gap">
+            <h2>Network Security &amp; Port Exposure Guard</h2>
+            <span class="pill pill-green"><span class="dot dot-green"></span> Live (10s)</span>
+          </div>
+          <div class="page-sub">Detect newly opened LAN ports, accidental Public WAN port forwarding / UPnP leaks, and insecure services</div>
+        </div>
+        <div class="row-gap">
+          ${LQ.isAdmin() ? '<button class="btn btn-primary btn-sm" id="guard-scan-btn" type="button">Scan LAN &amp; WAN Now</button>' : ''}
+        </div>
+      </div>
+
+      <div class="grid-2">
+        <div class="card stack-md">
+          <div class="card-header" style="margin-bottom:0;">
+            <div>
+              <h3 class="card-title" style="margin-bottom:2px;">Home Network Hardening Score</h3>
+              <div class="small-text muted">${posture.passed} of ${posture.total} security controls active</div>
+            </div>
+            <div style="font-size:1.75rem;font-weight:800;color:${scoreCol};">${posture.score}%</div>
+          </div>
+          <div class="stack-sm">
+            ${(posture.checks || []).map((c) => `
+              <div class="row-gap" style="justify-content:space-between;padding:6px 0;border-bottom:1px solid var(--border);">
+                <div>
+                  <div style="font-weight:600;font-size:0.9rem;">${LQ.esc(c.label)}</div>
+                  <div class="small-text muted">${LQ.esc(c.detail)}</div>
+                </div>
+                <span class="pill ${c.ok ? 'pill-green' : 'pill-amber'}">${c.ok ? 'Pass' : 'Action'}</span>
+              </div>`).join('')}
+          </div>
+        </div>
+
+        <div class="card stack-md">
+          <div class="card-header" style="margin-bottom:0;">
+            <div>
+              <h3 class="card-title" style="margin-bottom:2px;">Public WAN Port Exposure Check</h3>
+              <div class="small-text muted">Public IP: <code>${LQ.esc(wan.publicIp || 'Detecting...')}</code> &bull; ${wan.checkedAt ? `Checked ${LQ.fmtRelTime(wan.checkedAt)}` : 'Not scanned yet'}</div>
+            </div>
+            <span class="pill ${(wan.open_details || []).length === 0 ? 'pill-green' : 'pill-red'}">
+              ${(wan.open_details || []).length === 0 ? 'No WAN Ports Exposed' : `${wan.open_details.length} Port(s) Exposed!`}
+            </span>
+          </div>
+          ${(wan.open_details || []).length > 0 ? `
+            <div class="form-error">
+              <strong>Warning:</strong> Your Public IP has open ports reachable from the internet! Disable UPnP on your router or remove unintended port forwarding rules.
+            </div>
+            <div class="row-gap" style="flex-wrap:wrap;">
+              ${wan.open_details.map((p) => `<span class="pill pill-red">${p.port} (${LQ.esc(p.name)})</span>`).join('')}
+            </div>
+          ` : `
+            <div class="info-banner">
+              Checked common high-risk ports (FTP 21, SSH 22, Telnet 23, DNS 53, HTTP/S 80/443, SMB 445, RDP 3389, VNC 5900, 8080, 8085, 9000) against your Public WAN IP — none are exposed.
+            </div>
+          `}
+        </div>
+      </div>
+
+      <div class="card stack-md">
+        <div class="card-header" style="margin-bottom:0;">
+          <div>
+            <h3 class="card-title" style="margin-bottom:2px;">Watched LAN Hosts &amp; Open-Port Baseline</h3>
+            <div class="small-text muted">Monitors your Router, Server, and critical LAN devices every 10 minutes for newly opened ports</div>
+          </div>
+        </div>
+        ${LQ.isAdmin() ? `
+          <form id="guard-add-form" class="form-grid">
+            <label class="field">Device Name<input type="text" id="guard-name" required placeholder="e.g. NAS or Proxmox"></label>
+            <label class="field">LAN IP Address<input type="text" id="guard-host" required placeholder="192.168.68.65"></label>
+            <div style="display:flex;align-items:flex-end;"><button class="btn btn-primary btn-sm" type="submit">Watch Host</button></div>
+          </form>
+        ` : ''}
+        <div class="table-wrap">
+          <table>
+            <thead><tr><th>Host</th><th>Open Ports</th><th>Changes</th><th>Last Checked</th><th>Action</th></tr></thead>
+            <tbody>
+              ${targets.length ? targets.map((t) => {
+                const openHtml = (t.open_details || []).length
+                  ? t.open_details.map((p) => {
+                      const cls = p.isNew || p.risk === 'critical' ? 'pill-red' : (p.risk === 'high' ? 'pill-amber' : 'pill-blue');
+                      return `<span class="pill ${cls}" title="${LQ.esc(p.note)}" style="margin:2px;">${p.port} ${LQ.esc(p.name)}${p.isNew ? ' (NEW)' : ''}</span>`;
+                    }).join('')
+                  : '<span class="small-text muted">No watched ports open</span>';
+                const changePill = (t.new_ports || []).length > 0
+                  ? `<span class="pill pill-red">${t.new_ports.length} New Port(s)</span>`
+                  : '<span class="pill pill-green">Matches Baseline</span>';
+                return `
+                  <tr>
+                    <td><strong>${LQ.esc(t.name)}</strong><div class="mono small-text muted">${LQ.esc(t.host)}</div></td>
+                    <td>${openHtml}</td>
+                    <td>${changePill}</td>
+                    <td class="small-text muted">${t.last_checked ? LQ.fmtRelTime(t.last_checked) : 'Pending'}</td>
+                    <td>
+                      <div class="row-gap">
+                        ${(t.new_ports || []).length > 0 && LQ.isAdmin() ? `<button class="btn btn-xs btn-success guard-trust" data-id="${t.id}" type="button">Trust Baseline</button>` : ''}
+                        ${LQ.isAdmin() ? `<button class="btn btn-xs btn-danger guard-del" data-id="${t.id}" type="button">Remove</button>` : ''}
+                      </div>
+                    </td>
+                  </tr>`;
+              }).join('') : '<tr><td colspan="5" class="muted">No watched hosts yet.</td></tr>'}
+            </tbody>
+          </table>
+        </div>
+      </div>`;
+
+    const scanBtn = document.getElementById('guard-scan-btn');
+    if (scanBtn) {
+      scanBtn.onclick = async () => {
+        scanBtn.disabled = true;
+        scanBtn.textContent = 'Scanning...';
+        try {
+          await LQ.api('POST', '/api/security/guard/scan', { includeWan: true });
+          LQ.toast('LAN & WAN port security scan complete', 'success');
+          await v['security-guard'](el);
+        } catch (err) {
+          LQ.toast(err.message, 'error');
+        } finally {
+          scanBtn.disabled = false;
+          scanBtn.textContent = 'Scan LAN & WAN Now';
+        }
+      };
+    }
+
+    const addForm = document.getElementById('guard-add-form');
+    if (addForm) {
+      addForm.onsubmit = async (e) => {
+        e.preventDefault();
+        try {
+          await LQ.api('POST', '/api/security/guard/targets', {
+            name: document.getElementById('guard-name').value.trim(),
+            host: document.getElementById('guard-host').value.trim()
+          });
+          await LQ.api('POST', '/api/security/guard/scan', { includeWan: false });
+          LQ.toast('Host added & scanned', 'success');
+          v['security-guard'](el);
+        } catch (err) { LQ.toast(err.message, 'error'); }
+      };
+    }
+
+    el.querySelectorAll('.guard-trust').forEach((b) => {
+      b.onclick = async () => {
+        await LQ.api('POST', `/api/security/guard/targets/${b.dataset.id}/trust`, {});
+        LQ.toast('Port baseline updated', 'success');
+        v['security-guard'](el);
+      };
+    });
+    el.querySelectorAll('.guard-del').forEach((b) => {
+      b.onclick = async () => {
+        await LQ.api('DELETE', `/api/security/guard/targets/${b.dataset.id}`);
+        v['security-guard'](el);
+      };
+    });
+
+    guardLiveTimer = setInterval(() => {
+      if (LQ.state.route !== 'security-guard' || !document.getElementById('guard-scan-btn')) {
+        clearInterval(guardLiveTimer);
+        guardLiveTimer = null;
+        return;
+      }
+      const activeEl = document.activeElement;
+      if (activeEl && (activeEl.id === 'guard-name' || activeEl.id === 'guard-host')) return;
+      v['security-guard'](el);
+    }, 10000);
   };
 })(window.LQ);
