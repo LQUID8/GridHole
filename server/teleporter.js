@@ -8,7 +8,7 @@ function exportTeleporter() {
   const snapshots = snapshotsMeta.map((m) => db.getSnapshot(m.id)).filter(Boolean);
 
   return {
-    app: 'LQUID8 Network Manager',
+    app: 'GridHole by LQUID8',
     version: 1,
     exportedAt: new Date().toISOString(),
     sections: {

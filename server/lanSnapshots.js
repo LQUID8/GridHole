@@ -114,7 +114,7 @@ function generateHtmlReport(devices, summary) {
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<title>LQUID8 Network Manager — LAN & DNS Report</title>
+<title>GridHole by LQUID8 — LAN & DNS Report</title>
 <style>
   body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; background: #0b111b; color: #e6edf7; margin: 24px; }
   h1 { margin: 0 0 6px; font-size: 22px; }
@@ -135,7 +135,7 @@ function generateHtmlReport(devices, summary) {
 </style>
 </head>
 <body>
-  <h1>LQUID8 Network Manager — Network Inventory &amp; DNS Report</h1>
+  <h1>GridHole by LQUID8 — Network Inventory &amp; DNS Report</h1>
   <div class="meta">Generated ${escHtml(nowStr)}</div>
   <div class="cards">
     <div class="card"><div class="lbl">LAN Devices</div><div class="val">${Number(summary?.lan?.total_devices || devices.length)} (${Number(summary?.lan?.online_devices || 0)} online)</div></div>

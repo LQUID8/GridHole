@@ -1,6 +1,16 @@
-# LQUID8 Network Manager
+<p align="center">
+  <img src="./public/gridhole-icon.png" alt="GridHole Icon" width="120" />
+</p>
 
-Open-source (MIT) **Pi-hole DNS Sinkhole**, **LAN Orangutan Network Device Monitor**, and **Service & Network Health Monitor**, unified into a single Docker/Portainer web application.
+<h1 align="center">GridHole by LQUID8</h1>
+
+<p align="center">
+  <strong>DNS &amp; LAN Topology Monitor</strong> — Open-source (MIT) Pi-hole DNS Sinkhole, LAN Orangutan Network Device Monitor, and Service &amp; Infrastructure Health Monitor unified into a single Docker/Portainer web application (with a native Android companion app).
+</p>
+
+---
+
+## Overview
 
 See every device on your LAN, what DNS queries each device is making in real time, and which domains were blocked for each device — while monitoring TCP/ICMP services, live Linux host CPU/RAM/Disk/Temperature/Network throughput, WAN/ISP outages, Docker containers, DNS resolver latency, and your Tailscale mesh network.
 
@@ -23,23 +33,23 @@ See every device on your LAN, what DNS queries each device is making in real tim
 - **Blocking Modes**: `NULL` (`0.0.0.0` / `::`), `NXDOMAIN`, `NODATA`, `IP`, `IP-NODATA-AAAA`, plus timed Pause (`10s`, `30s`, `5m`, or indefinite).
 - **Local DNS & CNAMEs**: Internal A/AAAA records, CNAME aliases, automatic reverse PTR resolution, Conditional Forwarding (`revServers`), `domainNeeded`, `bogusPriv`, and per-client rate limiting.
 - **Optional Built-In DHCP Server**: Powered by `dnsmasq` in DHCP-only mode (`port=0`) with static reservations and active lease inspection.
-- **Teleporter Backup & Restore**: Portable JSON export and selective import across all Pi-hole & LAN Orangutan tables.
+- **Teleporter Backup & Restore**: Portable JSON export and selective import across all GridHole / Pi-hole & LAN Orangutan tables.
 
 ### Service & Network Health Monitor
 - **Ping & TCP Services**: Monitor LAN and WAN hosts via ICMP Ping or TCP Port/Service probes (`22` SSH, `80` HTTP, `443` HTTPS, `445` SMB, `3389` RDP, `5432` Postgres, `8080` WebUI, or custom ports) with live 5-second SSE updates, 24h uptime %, packet loss, and RTT sparklines.
 - **Server & Host (Live)**: Real-time Linux host telemetry via SSE — live graphs for **CPU load %**, **RAM %**, **Disk space usage** (with configurable low-disk alert thresholds), **CPU temperature (°C)**, and **Ethernet/Wi-Fi Rx/Tx Mbps**, plus a live summary pill in the top status bar.
 - **WAN & ISP Timeline**: Live public IP tracking and WAN/ISP outage incident timeline.
-- **Docker Containers**: Live container state, CPU %, and RAM usage (via mounted `/var/run/docker.sock`).
+- **Docker Containers**: Live container state, health, CPU %, and RAM usage (via mounted `/var/run/docker.sock`).
 - **DNS Resolver Benchmark**: Live RTT and rolling average latency comparison across upstream DNS resolvers.
 - **Tailscale Mesh**: Live tailnet status, Self host node, and peer reachability (`Online`/`Active`/`Offline`), Tailscale IPv4/IPv6, OS, `Direct` vs `DERP` relay path, Rx/Tx MB, last seen, and exit node badges (via mounted `/var/run/tailscale/tailscaled.sock` or `tailscale status --json` fallback).
 
-### Dashboard, Interface & Security
+### Dashboard, Interface & About LQUID8
 - **Customizable Dashboard Widgets**: Toggle and reorder widgets including KPI Summary, Queries Over Time, Query Types & Upstreams, Live DNS Feed, Service & Network Health, **Linux Server Live Graphs**, **Docker Container Health**, **DNS Resolver Latency Benchmark**, **Tailscale Mesh Status**, Speedtest.net Bandwidth History, HTTP/SSL Certificate Monitor, SNMP Interface Bandwidth, and Newly Observed & Threat Domains.
-- **Top-Bar Controls & Settings Cog**: Quick access to **DNS Blocking** status, **LAN Online** count, **Live Host Telemetry** pill, **Notifications**, and the top-right **Settings Cog** menu (DNS Settings, LAN & Webhooks, Privacy & System, Remote Access & Users, Teleporter Backup, and Themes).
+- **Top-Bar Controls & Settings Cog**: Quick access to **DNS Blocking** status, **LAN Online** count, **Live Host Telemetry** pill, **Notifications**, and the top-right **Settings Cog** menu (DNS Settings, LAN & Webhooks, Privacy & System, Remote Access & Users, Teleporter Backup, Themes, and **About GridHole by LQUID8**).
 
 ### GitHub Blocklists & Gravity Sync
 - **1-Click GitHub Blocklist Library**: Built-in curated catalog featuring StevenBlack Unified Hosts, HaGeZi (Light / Normal / Pro / TIF / DoH Bypass / Telemetry), OISD, AdGuard DNS Filter, Phishing Army, URLHaus, and AnudeepND Whitelist.
-- **Automatic GitHub URL Normalization**: Paste any standard `https://github.com/<owner>/<repo>/blob/<branch>/<path>` URL and LQUID8 automatically converts it to `raw.githubusercontent.com`.
+- **Automatic GitHub URL Normalization**: Paste any standard `https://github.com/<owner>/<repo>/blob/<branch>/<path>` URL and GridHole automatically converts it to `raw.githubusercontent.com`.
 - **Multi-Format Parser**: Supports Hosts (`0.0.0.0 domain`), plain domain lists, wildcards (`*.domain`), and Adblock/AdGuard (`||domain^`, `@@||domain^`) with ETag (`304`) caching and local fallback.
 
 ### LAN Orangutan Integration + Per-Device DNS Inspector
@@ -75,7 +85,7 @@ docker compose -p lquid8-network-manager -f portainer-stack.yml up -d
   > **Note:** If Tailscale is **not** installed on your Docker host, remove or comment out the `tailscaled.sock` volume line in `portainer-stack.yml` before deploying so Docker does not create an empty directory at that path.
 
 ### Router & Device Configuration
-Set your router's LAN DHCP **Primary DNS** to `<YOUR-SERVER-IP>` (or enable LQUID8's built-in DHCP server after disabling your router's DHCP server).
+Set your router's LAN DHCP **Primary DNS** to `<YOUR-SERVER-IP>` (or enable GridHole's built-in DHCP server after disabling your router's DHCP server).
 
 ### Linux `systemd-resolved` Port 53 Note
 If your Linux host already binds port `53` via `systemd-resolved` (`127.0.0.53:53`):
@@ -103,6 +113,12 @@ lquid8 snapshots [--json]    # List saved LAN snapshots
 
 ---
 
-## License
+## About LQUID8
 
-MIT License — see [LICENSE](LICENSE).
+<p align="center">
+  <img src="./public/lquid8-logo.png" alt="LQUID8" width="96" />
+</p>
+
+<p align="center">
+  Developed by <strong>LQUID8</strong> &bull; MIT License — see <a href="LICENSE">LICENSE</a>.
+</p>

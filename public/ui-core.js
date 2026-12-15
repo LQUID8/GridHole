@@ -129,8 +129,8 @@ window.LQ = window.LQ || {};
   };
 
   LQ.THEMES = [
-    { id: 'dark', label: 'LQUID8 Dark', swatch: '#0ea5e9', isLight: false },
-    { id: 'light', label: 'LQUID8 Light', swatch: '#0284c7', isLight: true },
+    { id: 'dark', label: 'GridHole Dark', swatch: '#0ea5e9', isLight: false },
+    { id: 'light', label: 'GridHole Light', swatch: '#0284c7', isLight: true },
     { id: 'pihole-classic', label: 'Pi-hole Classic', swatch: '#d9534f', isLight: true },
     { id: 'pihole-midnight', label: 'Pi-hole Midnight', swatch: '#e03e36', isLight: false },
     { id: 'pihole-deep', label: 'Pi-hole Deep Blue', swatch: '#3b82f6', isLight: false },
@@ -340,7 +340,7 @@ window.LQ = window.LQ || {};
     if (step === 1) {
       body = `
         <div class="stack-md">
-          <div class="info-banner">Welcome to <strong>LQUID8 Network Manager</strong> — unified Pi-hole DNS blocking, GitHub blocklists, and intelligent LAN device discovery.</div>
+          <div class="info-banner">Welcome to <strong>GridHole by LQUID8</strong> — unified Pi-hole DNS blocking, GitHub blocklists, and intelligent LAN device discovery.</div>
           <div class="form-grid">
             <label class="field">Administrator Username
               <input type="text" id="wiz-user" value="${LQ.esc(wd.username)}" autocomplete="username">
@@ -457,10 +457,10 @@ window.LQ = window.LQ || {};
       <div class="auth-screen">
         <div class="wizard-card">
           <div class="auth-logo">
-            <div class="logo-badge">LQUID8</div>
+            <img src="/gridhole-icon.png" alt="GridHole" style="width:44px;height:44px;border-radius:11px;flex-shrink:0;">
             <div>
-              <h1>Network Manager — Initial Setup</h1>
-              <p>Pi-hole DNS Sinkhole + LQUID8 LAN Network Monitor</p>
+              <h1>GridHole — Initial Setup</h1>
+              <p>by LQUID8 &bull; DNS Sinkhole &amp; LAN Topology Monitor</p>
             </div>
           </div>
           <div class="wizard-steps">${stepsBar}</div>
@@ -574,10 +574,10 @@ window.LQ = window.LQ || {};
       <div class="auth-screen">
         <form class="auth-card stack-md" id="login-form">
           <div class="auth-logo">
-            <div class="logo-badge">LQUID8</div>
+            <img src="/gridhole-icon.png" alt="GridHole" style="width:44px;height:44px;border-radius:11px;flex-shrink:0;">
             <div>
-              <h1>Network Manager</h1>
-              <p>DNS Sinkhole &amp; LAN Device Monitor</p>
+              <h1>GridHole</h1>
+              <p>by LQUID8 &bull; DNS Sinkhole &amp; LAN Topology Monitor</p>
             </div>
           </div>
           <div id="login-err" class="form-error hidden"></div>
@@ -914,9 +914,9 @@ window.LQ = window.LQ || {};
         <header class="topbar">
           <button class="btn btn-sm btn-ghost mobile-menu-btn" id="mobile-menu-toggle" type="button">Menu</button>
           <div class="topbar-brand" id="brand-home">
-            <div class="logo-badge sm">LQUID8</div>
+            <img src="/gridhole-icon.png" alt="GridHole" style="width:30px;height:30px;border-radius:8px;flex-shrink:0;">
             <div>
-              <div>Network Manager</div>
+              <div>GridHole <span class="small-text muted" style="font-weight:500;">by LQUID8</span></div>
             </div>
           </div>
           <div class="topbar-actions">
@@ -970,6 +970,7 @@ window.LQ = window.LQ || {};
                 <button class="dropdown-item" data-nav="settings-privacy" type="button">Privacy, Theme &amp; System</button>
                 <button class="dropdown-item" data-nav="settings-api" type="button">Remote Access &amp; Users</button>
                 <button class="dropdown-item" data-nav="teleporter" type="button">Teleporter Backup</button>
+                <button class="dropdown-item" id="btn-about-gridhole" type="button">About GridHole by LQUID8</button>
                 <hr style="border-color:var(--border);margin:6px 0;">
                 <div class="small-text muted" style="padding:4px 10px;font-weight:700;text-transform:uppercase;font-size:10.5px;">Theme (${LQ.esc(curTheme.label)})</div>
                 ${LQ.THEMES.map((t) => `
@@ -1048,6 +1049,16 @@ window.LQ = window.LQ || {};
     }
 
     document.getElementById('brand-home').onclick = () => LQ.navigate('dashboard');
+
+    const aboutBtn = document.getElementById('btn-about-gridhole');
+    if (aboutBtn) {
+      aboutBtn.onclick = () => {
+        LQ.state.settingsDropdownOpen = false;
+        const dd = document.getElementById('settings-dropdown');
+        if (dd) dd.classList.add('hidden');
+        LQ.openAboutModal();
+      };
+    }
     document.getElementById('top-lan-pill').onclick = () => LQ.navigate('lan-devices');
     const topHostBtn = document.getElementById('top-host-pill');
     if (topHostBtn) {
@@ -1143,6 +1154,31 @@ window.LQ = window.LQ || {};
       LQ.state.auth.authenticated = false;
       LQ.renderApp();
     };
+  };
+
+  LQ.openAboutModal = function () {
+    LQ.openModal('About GridHole by LQUID8', `
+      <div class="stack-md" style="text-align:center;padding:6px 4px;">
+        <div style="display:flex;justify-content:center;align-items:center;gap:18px;flex-wrap:wrap;">
+          <img src="/gridhole-icon.png" alt="GridHole Icon" style="width:88px;height:88px;border-radius:20px;box-shadow:0 8px 24px rgba(0,0,0,0.35);">
+          <img src="/lquid8-logo.png" alt="LQUID8 Logo" style="width:88px;height:88px;border-radius:20px;box-shadow:0 8px 24px rgba(0,0,0,0.35);">
+        </div>
+        <div>
+          <h2 style="margin:4px 0 2px;">GridHole</h2>
+          <div class="small-text muted" style="letter-spacing:0.06em;text-transform:uppercase;font-weight:700;">by LQUID8 &bull; DNS &amp; LAN Topology Monitor</div>
+        </div>
+        <div class="card" style="text-align:left;margin:0;">
+          <div class="small-text" style="line-height:1.55;">
+            Unified Pi-hole DNS Sinkhole, LAN Orangutan Device Monitor, Live Linux Host Telemetry, Docker Container Health, DNS Resolver Benchmark, WAN Outage Timeline, and Tailscale Mesh Monitor.
+          </div>
+          <div class="row-gap small-text muted" style="justify-content:space-between;margin-top:12px;padding-top:10px;border-top:1px solid var(--border);">
+            <span>Version <strong>1.0.0</strong></span>
+            <span>Developed by <strong>LQUID8</strong></span>
+            <span>MIT License</span>
+          </div>
+        </div>
+      </div>
+    `);
   };
 
   let renderSeq = 0;

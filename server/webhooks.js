@@ -168,8 +168,8 @@ function describeChange(change) {
       };
     default:
       return {
-        title: `LQUID8 Network Manager Test Alert`,
-        summary: `Webhook delivery test from LQUID8 Network Manager succeeded.`,
+        title: `GridHole by LQUID8 Test Alert`,
+        summary: `Webhook delivery test from GridHole by LQUID8 succeeded.`,
         color: 0x22c55e
       };
   }
@@ -185,7 +185,7 @@ function formatWebhookRequest(url, change) {
     return {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
-        username: 'LQUID8 Network Manager',
+        username: 'GridHole by LQUID8',
         embeds: [{
           title,
           description: summary,
@@ -236,7 +236,7 @@ function formatWebhookRequest(url, change) {
   return {
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({
-      app: 'LQUID8 Network Manager',
+      app: 'GridHole by LQUID8',
       event: change.event,
       timestamp: tsIso,
       title,

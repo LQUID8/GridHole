@@ -71,7 +71,7 @@ function createApp() {
   app.get('/api/health', (req, res) => {
     res.json({
       status: 'ok',
-      app: 'LQUID8 Network Manager',
+      app: 'GridHole by LQUID8',
       version: '1.0.0',
       setupRequired: auth.isSetupRequired(),
       dns: dnsEngine.getStatus(),
@@ -2018,7 +2018,7 @@ if (require.main === module) {
 
   startServer()
     .then((info) => {
-      console.log(`LQUID8 Network Manager listening on http://0.0.0.0:${info.httpPort}`);
+      console.log(`GridHole by LQUID8 listening on http://0.0.0.0:${info.httpPort}`);
       console.log(`DNS engine: ${info.dns.running ? `listening on UDP/TCP :${info.dns.port}` : `inactive (${info.dns.bindError || 'disabled'})`}`);
     })
     .catch((err) => {

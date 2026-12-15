@@ -383,7 +383,7 @@ function registerProtectedV6Routes(app) {
           sysname: os.type(),
           version: os.version ? os.version() : 'Linux'
         },
-        model: 'LQUID8 Network Manager'
+        model: 'GridHole by LQUID8'
       },
       took: 0.001
     });

@@ -143,8 +143,8 @@ function verifyTotpCode(secret, inputCode, nowMs = Date.now()) {
 }
 
 function buildOtpAuthUri(username, secret) {
-  const issuer = encodeURIComponent('LQUID8 Network Manager');
-  const label = encodeURIComponent(`LQUID8 Network Manager:${username}`);
+  const issuer = encodeURIComponent('GridHole by LQUID8');
+  const label = encodeURIComponent(`GridHole:${username}`);
   return `otpauth://totp/${label}?secret=${secret}&issuer=${issuer}&algorithm=SHA1&digits=6&period=30`;
 }
 

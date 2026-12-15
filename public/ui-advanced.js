@@ -1017,7 +1017,7 @@
           </g>
           <g>
             <rect x="${srvX - 115}" y="${srvY - 22}" width="230" height="44" rx="10" fill="rgba(34,197,94,0.16)" stroke="#22c55e" stroke-width="2.5"/>
-            <text x="${srvX}" y="${srvY - 2}" text-anchor="middle" fill="var(--text)" font-size="12.5" font-weight="800">LQUID8 Network Manager</text>
+            <text x="${srvX}" y="${srvY - 2}" text-anchor="middle" fill="var(--text)" font-size="12.5" font-weight="800">GridHole by LQUID8</text>
             <text x="${srvX}" y="${srvY + 13}" text-anchor="middle" fill="#4ade80" font-size="10.5" font-family="monospace">${LQ.esc(data.hostIp)} (${devices.length} shown)</text>
           </g>
           ${nodes.join('')}

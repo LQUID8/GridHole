@@ -394,7 +394,7 @@ test('LQUID8 Network Manager Full Test Suite', async (t) => {
   await t.test('6. Teleporter export & import roundtrip', () => {
     lanSnapshots.createSnapshot('Pre-Export Baseline');
     const archive = teleporter.exportTeleporter();
-    assert.equal(archive.app, 'LQUID8 Network Manager');
+    assert.equal(archive.app, 'GridHole by LQUID8');
     assert.ok(archive.sections.groups.length >= 2);
     assert.ok(archive.sections.domains.length >= 4);
     assert.ok(archive.sections.lanDevices.length >= 1);
@@ -493,7 +493,7 @@ test('LQUID8 Network Manager Full Test Suite', async (t) => {
     assert.equal(rep.status, 200);
     const repHtml = await rep.text();
     assert.ok(repHtml.includes('synology-nas'));
-    assert.ok(repHtml.includes('LQUID8 Network Manager'));
+    assert.ok(repHtml.includes('GridHole by LQUID8'));
 
     // 8. Advanced Features: 1-Click Services, Schedules, SafeSearch, DoT, Bypass Guard, WoL, Uptime, mDNS, Topology
     // Service blocker toggle & evaluation
