@@ -995,9 +995,7 @@ window.LQ = window.LQ || {};
             ${groupsHtml}
           </aside>
 
-          <main class="main-content" id="view-container">
-            <div class="muted">Loading...</div>
-          </main>
+          <main class="main-content" id="view-container"></main>
         </div>
 
         <nav class="mobile-nav">
@@ -1147,7 +1145,24 @@ window.LQ = window.LQ || {};
     };
   };
 
-  LQ.renderApp = async function () {
+  let renderSeq = 0;
+
+  LQ.syncShellNavState = function () {
+    const route = LQ.state.route || 'dashboard';
+    document.querySelectorAll('[data-nav]').forEach((btn) => {
+      btn.classList.toggle('active', btn.dataset.nav === route);
+    });
+    const sidebar = document.getElementById('app-sidebar');
+    if (sidebar) sidebar.classList.toggle('open', Boolean(LQ.state.mobileMenuOpen));
+    const blkDd = document.getElementById('blk-dropdown');
+    if (blkDd) blkDd.classList.toggle('hidden', !LQ.state.pauseDropdownOpen);
+    const notifDd = document.getElementById('notif-dropdown');
+    if (notifDd) notifDd.classList.toggle('hidden', !LQ.state.notifDropdownOpen);
+    const setDd = document.getElementById('settings-dropdown');
+    if (setDd) setDd.classList.toggle('hidden', !LQ.state.settingsDropdownOpen);
+  };
+
+  LQ.renderApp = async function (forceShell = false) {
     if (LQ.state.auth.setupRequired) {
       await LQ.renderSetupWizard();
       return;
@@ -1156,12 +1171,19 @@ window.LQ = window.LQ || {};
       LQ.renderLogin();
       return;
     }
-    LQ.renderShell();
+    const seq = ++renderSeq;
+    const hasShell = Boolean(document.getElementById('app-sidebar') && document.getElementById('view-container'));
+    if (forceShell || !hasShell) {
+      LQ.renderShell();
+    } else {
+      LQ.syncShellNavState();
+    }
     const container = document.getElementById('view-container');
     const handler = LQ.views[LQ.state.route] || LQ.views.dashboard;
     if (typeof handler === 'function') {
       try {
         await handler(container);
+        if (seq !== renderSeq) return;
         if (!LQ.isAdmin() && container) {
           const banner = document.createElement('div');
           banner.className = 'info-banner';
@@ -1170,7 +1192,9 @@ window.LQ = window.LQ || {};
           container.prepend(banner);
         }
       } catch (err) {
-        container.innerHTML = `<div class="form-error">Error rendering view: ${LQ.esc(err.message)}</div>`;
+        if (seq === renderSeq && container) {
+          container.innerHTML = `<div class="form-error">Error rendering view: ${LQ.esc(err.message)}</div>`;
+        }
       }
     }
   };
