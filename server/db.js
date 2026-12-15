@@ -3,6 +3,7 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const crypto = require('node:crypto');
+const net = require('node:net');
 const { DatabaseSync } = require('node:sqlite');
 
 const DEFAULT_SETTINGS = {
@@ -983,20 +984,50 @@ function deleteAdlist(id) {
  * Local DNS, CNAME, Static DHCP
  * =========================== */
 
-function listLocalDns() {
-  const db = getDb();
-  return db.prepare(`SELECT * FROM local_dns ORDER BY domain ASC`).all().map((r) => ({ ...r, enabled: Boolean(r.enabled) }));
+function extractPortFromComment(comment) {
+  const m = String(comment || '').match(/\bport:(\d{1,5})\b/);
+  return m ? Number(m[1]) : null;
 }
 
-function createLocalDns({ domain, ip, record_type, enabled = true, comment = '' }) {
+function listLocalDns() {
+  const db = getDb();
+  return db.prepare(`SELECT * FROM local_dns ORDER BY domain ASC`).all().map((r) => ({
+    ...r,
+    port: extractPortFromComment(r.comment),
+    enabled: Boolean(r.enabled)
+  }));
+}
+
+function extractIpAndPort(raw) {
+  const s = String(raw || '').trim();
+  if (!s) return { ip: '', port: null };
+  if (net.isIP(s)) return { ip: s, port: null };
+  try {
+    const withProto = /^https?:\/\//i.test(s) ? s : `http://${s}`;
+    const u = new URL(withProto);
+    const host = u.hostname.replace(/^\[|\]$/g, '');
+    const portNum = u.port ? Number(u.port) : null;
+    if (net.isIP(host)) return { ip: host, port: (portNum && portNum >= 1 && portNum <= 65535) ? portNum : null };
+  } catch { /* ignore */ }
+  return { ip: s, port: null };
+}
+
+function createLocalDns({ domain, ip, port, record_type, enabled = true, comment = '' }) {
   const db = getDb();
   const cleanDomain = String(domain || '').trim().toLowerCase().replace(/\.+$/, '');
-  const cleanIp = String(ip || '').trim();
+  const parsed = extractIpAndPort(ip);
+  const cleanIp = parsed.ip;
+  const finalPort = port ? Number(port) : parsed.port;
   if (!cleanDomain || !cleanIp) throw new Error('Domain and IP are required');
   const rtype = record_type || (cleanIp.includes(':') ? 'AAAA' : 'A');
+  let finalComment = String(comment || '').trim();
+  if (finalPort && !/\bport:\d+\b/.test(finalComment)) {
+    finalComment = finalComment ? `${finalComment} port:${finalPort}` : `port:${finalPort}`;
+  }
   const res = db.prepare(`INSERT INTO local_dns (domain, ip, record_type, enabled, comment) VALUES (?, ?, ?, ?, ?)`)
-    .run(cleanDomain, cleanIp, rtype, boolInt(enabled), String(comment || ''));
-  return { ...db.prepare(`SELECT * FROM local_dns WHERE id = ?`).get(Number(res.lastInsertRowid)), enabled: Boolean(enabled) };
+    .run(cleanDomain, cleanIp, rtype, boolInt(enabled), finalComment);
+  const row = db.prepare(`SELECT * FROM local_dns WHERE id = ?`).get(Number(res.lastInsertRowid));
+  return { ...row, port: extractPortFromComment(row.comment), enabled: Boolean(enabled) };
 }
 
 function updateLocalDns(id, patch = {}) {

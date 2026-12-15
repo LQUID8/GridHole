@@ -1509,6 +1509,28 @@
       LQ.api('GET', '/api/local-dns'),
       LQ.api('GET', '/api/local-cname')
     ]);
+    const TLD_PRESETS = [
+      { ext: '.lan', label: '.lan (Default LAN)' },
+      { ext: '.l8', label: '.l8 (LQUID8)' },
+      { ext: '.home', label: '.home (Home)' },
+      { ext: '.box', label: '.box (Box)' },
+      { ext: '.lab', label: '.lab (Homelab)' },
+      { ext: '.hub', label: '.hub (Hub)' },
+      { ext: '.grid', label: '.grid (Grid)' },
+      { ext: '.node', label: '.node (Node)' },
+      { ext: '.geek', label: '.geek (Geek)' },
+      { ext: '.sys', label: '.sys (Sys)' },
+      { ext: '.core', label: '.core (Core)' },
+      { ext: '.zone', label: '.zone (Zone)' },
+      { ext: '.dev', label: '.dev (Dev)' },
+      { ext: '.local', label: '.local (Local)' },
+      { ext: '', label: 'Custom (Full domain)' }
+    ];
+    let defaultTld = '.lan';
+    try {
+      const saved = localStorage.getItem('lquid8_default_tld');
+      if (saved !== null && TLD_PRESETS.some((p) => p.ext === saved)) defaultTld = saved;
+    } catch { /* ignore */ }
 
     el.innerHTML = `
       <div class="page-header">
@@ -1518,22 +1540,40 @@
       <div class="grid-2">
         <div class="card">
           <h3 class="card-title" style="margin-bottom:10px;">Local A / AAAA DNS Records</h3>
-          <form id="ldns-form" class="form-grid" style="margin-bottom:12px;">
-            <label class="field">Domain<input type="text" id="ldns-dom" required placeholder="nas.lan"></label>
-            <label class="field">IP Address<input type="text" id="ldns-ip" required placeholder="192.168.1.20"></label>
-            <div style="display:flex;align-items:flex-end;"><button class="btn btn-primary btn-sm" type="submit">Add Record</button></div>
+          <form id="ldns-form" class="stack-sm" style="margin-bottom:12px;">
+            <div class="row-gap" style="align-items:flex-end;flex-wrap:wrap;">
+              <label class="field" style="flex:1;min-width:140px;">Domain
+                <input type="text" id="ldns-dom" required placeholder="nas or gridhole">
+              </label>
+              <label class="field" style="min-width:140px;">Suffix
+                <select id="ldns-tld">
+                  ${TLD_PRESETS.map((p) => `<option value="${LQ.esc(p.ext)}" ${p.ext === defaultTld ? 'selected' : ''}>${LQ.esc(p.label)}</option>`).join('')}
+                </select>
+              </label>
+              <button class="btn btn-sm" id="ldns-set-def" type="button" title="Save selected suffix as your default">Set Default</button>
+            </div>
+            <div class="row-gap" style="align-items:flex-end;flex-wrap:wrap;">
+              <label class="field" style="flex:1;min-width:210px;">IP Address (optional :port or URL)
+                <input type="text" id="ldns-ip" required placeholder="192.168.68.100:8085">
+              </label>
+              <button class="btn btn-primary btn-sm" type="submit">Add Record</button>
+            </div>
           </form>
           <div class="table-wrap">
             <table>
-              <thead><tr><th>Domain</th><th>Type</th><th>IP</th><th></th></tr></thead>
+              <thead><tr><th>Domain</th><th>Type</th><th>Target</th><th></th></tr></thead>
               <tbody>
-                ${dnsRecs.length ? dnsRecs.map((r) => `
+                ${dnsRecs.length ? dnsRecs.map((r) => {
+                  const targetLabel = r.port ? `${r.ip}:${r.port}` : r.ip;
+                  const openHref = r.port ? `http://${r.domain}:${r.port}/` : '';
+                  return `
                   <tr>
-                    <td class="mono">${LQ.esc(r.domain)}</td>
+                    <td class="mono">${openHref ? `<a href="${LQ.esc(openHref)}" target="_blank" rel="noopener noreferrer">${LQ.esc(r.domain)}:${r.port} &#8599;</a>` : LQ.esc(r.domain)}</td>
                     <td><code>${LQ.esc(r.record_type)}</code></td>
-                    <td class="mono">${LQ.esc(r.ip)}</td>
+                    <td class="mono">${LQ.esc(targetLabel)}</td>
                     <td><button class="btn btn-xs btn-danger" data-del-ldns="${r.id}">Delete</button></td>
-                  </tr>`).join('') : '<tr><td colspan="4" class="muted">No local DNS records.</td></tr>'}
+                  </tr>`;
+                }).join('') : '<tr><td colspan="4" class="muted">No local DNS records.</td></tr>'}
               </tbody>
             </table>
           </div>
@@ -1562,11 +1602,26 @@
         </div>
       </div>`;
 
+    const ldnsDomEl = document.getElementById('ldns-dom');
+    const ldnsTldEl = document.getElementById('ldns-tld');
+    const resolveLocalDomain = () => {
+      const name = (ldnsDomEl?.value || '').trim().toLowerCase().replace(/\.+$/, '');
+      const tld = ldnsTldEl?.value || '';
+      if (!name) return '';
+      if (name.includes('.') || !tld) return name;
+      return `${name}${tld}`;
+    };
+    document.getElementById('ldns-set-def').onclick = () => {
+      const tld = ldnsTldEl?.value ?? '.lan';
+      try { localStorage.setItem('lquid8_default_tld', tld); } catch { /* ignore */ }
+      LQ.toast(`Default suffix set to ${tld || 'Custom'}`, 'success');
+    };
+
     document.getElementById('ldns-form').onsubmit = async (e) => {
       e.preventDefault();
       try {
         await LQ.api('POST', '/api/local-dns', {
-          domain: document.getElementById('ldns-dom').value.trim(),
+          domain: resolveLocalDomain(),
           ip: document.getElementById('ldns-ip').value.trim()
         });
         LQ.toast('Local DNS record added', 'success');
