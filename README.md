@@ -94,6 +94,12 @@ If your Linux host already binds port `53` via `systemd-resolved` (`127.0.0.53:5
 
 ---
 
+## Android Companion App
+
+Use **[GridHole by LQUID8 for Android](../LQUID8-Network-Client)** (`GridHole.apk`) to monitor your DNS queries, LAN topology, Tailscale mesh, Docker containers, live server telemetry, and in-app notifications from your phone.
+
+---
+
 ## CLI Reference (`lquid8`)
 
 Inside the container (`docker exec -it lquid8-network-manager lquid8 ...`):
