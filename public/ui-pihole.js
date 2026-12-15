@@ -844,7 +844,63 @@
   /* ==================== Query Log ==================== */
   let qState = { search: '', status: '', type: '', client: '', offset: 0, limit: 50 };
 
+  let queriesStream = null;
+  let queriesLiveEnabled = true;
+
+  function stopQueriesStream() {
+    if (queriesStream) {
+      try { queriesStream.close(); } catch { /* ignore */ }
+      queriesStream = null;
+    }
+  }
+
+  function queryMatchesFilter(q) {
+    if (qState.client && String(q.client_ip || '') !== qState.client) return false;
+    if (qState.type && String(q.type || '') !== qState.type) return false;
+    if (qState.status) {
+      if (qState.status === 'blocked' && !q.blocked) return false;
+      else if (qState.status === 'permitted' && q.blocked) return false;
+      else if (qState.status !== 'blocked' && qState.status !== 'permitted' && q.status !== qState.status) return false;
+    }
+    if (qState.search) {
+      const needle = qState.search.toLowerCase();
+      const hay = `${q.domain || ''} ${q.client_ip || ''} ${q.client_name || ''} ${q.rule_source || ''} ${q.adlist_comment || ''}`.toLowerCase();
+      if (!hay.includes(needle)) return false;
+    }
+    return true;
+  }
+
+  function renderQueryRowHtml(q) {
+    return `
+      <tr>
+        <td class="small-text muted">${LQ.esc(new Date(q.timestamp).toLocaleTimeString())}</td>
+        <td><code>${LQ.esc(q.type)}</code></td>
+        <td class="mono small-text">
+          ${LQ.esc(q.domain)}
+          ${q.cname_domain ? `<div class="muted">CNAME: ${LQ.esc(q.cname_domain)}</div>` : ''}
+        </td>
+        <td>
+          ${q.device_id
+            ? `<button class="btn btn-xs btn-ghost q-dev" data-id="${q.device_id}" style="padding:2px 4px;color:var(--primary);">${LQ.esc(q.client_name || q.client_ip)}</button><div class="small-text muted mono">${LQ.esc(q.client_ip)}</div>`
+            : `<span class="mono small-text">${LQ.esc(q.client_ip)}</span>`}
+        </td>
+        <td>
+          ${statusPillHtml(q.status, q.blocked)}
+          ${q.adlist_comment || q.rule_source ? `<div class="small-text muted">${LQ.esc(q.adlist_comment || q.rule_source)}</div>` : ''}
+        </td>
+        <td class="small-text muted">${LQ.esc(q.reply_type || '-')} (${Number(q.reply_time_ms || 0)}ms)</td>
+        <td>
+          <div class="row-gap">
+            ${q.blocked
+              ? `<button class="btn btn-xs btn-success q-rule" data-type="0" data-dom="${LQ.esc(q.domain)}">Allow</button>`
+              : `<button class="btn btn-xs btn-danger q-rule" data-type="1" data-dom="${LQ.esc(q.domain)}">Block</button>`}
+          </div>
+        </td>
+      </tr>`;
+  }
+
   v.queries = async function (el) {
+    stopQueriesStream();
     const qs = new URLSearchParams({
       search: qState.search,
       status: qState.status,
@@ -854,14 +910,22 @@
       offset: String(qState.offset)
     });
     const data = await LQ.api('GET', `/api/queries?${qs.toString()}`);
+    let liveTotal = Number(data.total || 0);
 
     el.innerHTML = `
       <div class="page-header">
         <div>
-          <h2>DNS Query Log</h2>
-          <div class="page-sub">Showing ${LQ.fmtNum(data.queries.length)} of ${LQ.fmtNum(data.total)} queries (server-side paginated)</div>
+          <div class="row-gap">
+            <h2>DNS Query Log</h2>
+            <span class="pill ${queriesLiveEnabled && qState.offset === 0 ? 'pill-green' : 'pill-amber'}" id="q-live-pill">
+              <span class="dot ${queriesLiveEnabled && qState.offset === 0 ? 'dot-green' : 'dot-amber'}"></span>
+              ${qState.offset > 0 ? 'Page ' + (Math.floor(qState.offset / qState.limit) + 1) : (queriesLiveEnabled ? 'Live (SSE)' : 'Paused')}
+            </span>
+          </div>
+          <div class="page-sub" id="q-sub">Showing ${LQ.fmtNum(data.queries.length)} of ${LQ.fmtNum(liveTotal)} queries (real-time stream)</div>
         </div>
         <div class="row-gap">
+          <button class="btn btn-sm" id="q-live-toggle" type="button">${queriesLiveEnabled ? 'Pause Live' : 'Resume Live'}</button>
           <a class="btn btn-sm" href="/api/export/queries?format=csv" download>Export CSV</a>
           <a class="btn btn-sm" href="/api/export/queries?format=json" download>Export JSON</a>
           <button class="btn btn-sm" id="q-refresh">Refresh</button>
@@ -897,33 +961,8 @@
                 <th>Time</th><th>Type</th><th>Domain</th><th>Client / Device</th><th>Status &amp; Rule</th><th>Reply</th><th>Action</th>
               </tr>
             </thead>
-            <tbody>
-              ${data.queries.length ? data.queries.map((q) => `
-                <tr>
-                  <td class="small-text muted">${LQ.esc(new Date(q.timestamp).toLocaleTimeString())}</td>
-                  <td><code>${LQ.esc(q.type)}</code></td>
-                  <td class="mono small-text">
-                    ${LQ.esc(q.domain)}
-                    ${q.cname_domain ? `<div class="muted">CNAME: ${LQ.esc(q.cname_domain)}</div>` : ''}
-                  </td>
-                  <td>
-                    ${q.device_id
-                      ? `<button class="btn btn-xs btn-ghost q-dev" data-id="${q.device_id}" style="padding:2px 4px;color:var(--primary);">${LQ.esc(q.client_name || q.client_ip)}</button><div class="small-text muted mono">${LQ.esc(q.client_ip)}</div>`
-                      : `<span class="mono small-text">${LQ.esc(q.client_ip)}</span>`}
-                  </td>
-                  <td>
-                    ${statusPillHtml(q.status, q.blocked)}
-                    ${q.adlist_comment || q.rule_source ? `<div class="small-text muted">${LQ.esc(q.adlist_comment || q.rule_source)}</div>` : ''}
-                  </td>
-                  <td class="small-text muted">${LQ.esc(q.reply_type || '-')} (${Number(q.reply_time_ms || 0)}ms)</td>
-                  <td>
-                    <div class="row-gap">
-                      ${q.blocked
-                        ? `<button class="btn btn-xs btn-success q-rule" data-type="0" data-dom="${LQ.esc(q.domain)}">Allow</button>`
-                        : `<button class="btn btn-xs btn-danger q-rule" data-type="1" data-dom="${LQ.esc(q.domain)}">Block</button>`}
-                    </div>
-                  </td>
-                </tr>`).join('') : '<tr><td colspan="7" class="muted">No matching queries found.</td></tr>'}
+            <tbody id="q-tbody">
+              ${data.queries.length ? data.queries.map(renderQueryRowHtml).join('') : '<tr><td colspan="7" class="muted">No matching queries found.</td></tr>'}
             </tbody>
           </table>
         </div>
@@ -956,18 +995,72 @@
       qState.offset = 0;
       v.queries(el);
     };
-    el.querySelectorAll('.q-rule').forEach((btn) => {
-      btn.onclick = async () => {
-        try {
-          await LQ.api('POST', '/api/domains', { type: Number(btn.dataset.type), domain: btn.dataset.dom, comment: 'Added from Query Log' });
-          LQ.toast(`Rule saved for ${btn.dataset.dom}`, 'success');
-          v.queries(el);
-        } catch (err) { LQ.toast(err.message, 'error'); }
-      };
-    });
-    el.querySelectorAll('.q-dev').forEach((btn) => {
-      btn.onclick = () => LQ.openDeviceInspector(Number(btn.dataset.id));
-    });
+    const bindRowActions = (scopeEl) => {
+      scopeEl.querySelectorAll('.q-rule').forEach((btn) => {
+        btn.onclick = async () => {
+          try {
+            await LQ.api('POST', '/api/domains', { type: Number(btn.dataset.type), domain: btn.dataset.dom, comment: 'Added from Query Log' });
+            LQ.toast(`Rule saved for ${btn.dataset.dom}`, 'success');
+            v.queries(el);
+          } catch (err) { LQ.toast(err.message, 'error'); }
+        };
+      });
+      scopeEl.querySelectorAll('.q-dev').forEach((btn) => {
+        btn.onclick = () => LQ.openDeviceInspector(Number(btn.dataset.id));
+      });
+    };
+    bindRowActions(el);
+
+    const startQueriesStream = () => {
+      stopQueriesStream();
+      if (!queriesLiveEnabled || qState.offset > 0) return;
+      try {
+        queriesStream = new EventSource('/api/tail/stream');
+        queriesStream.addEventListener('query', (evt) => {
+          const tbody = document.getElementById('q-tbody');
+          if (!tbody || LQ.state.route !== 'queries') {
+            stopQueriesStream();
+            return;
+          }
+          if (!queriesLiveEnabled || qState.offset > 0) return;
+          try {
+            const q = JSON.parse(evt.data);
+            if (!queryMatchesFilter(q)) return;
+            liveTotal++;
+            const emptyRow = tbody.querySelector('td[colspan="7"]');
+            if (emptyRow) tbody.innerHTML = '';
+            const temp = document.createElement('tbody');
+            temp.innerHTML = renderQueryRowHtml(q);
+            const newTr = temp.firstElementChild;
+            if (newTr) {
+              bindRowActions(newTr);
+              tbody.prepend(newTr);
+              while (tbody.children.length > qState.limit) {
+                tbody.lastElementChild.remove();
+              }
+            }
+            const sub = document.getElementById('q-sub');
+            if (sub) sub.textContent = `Showing ${LQ.fmtNum(tbody.children.length)} of ${LQ.fmtNum(liveTotal)} queries (real-time stream)`;
+          } catch { /* ignore */ }
+        });
+      } catch { /* ignore */ }
+    };
+
+    document.getElementById('q-live-toggle').onclick = () => {
+      queriesLiveEnabled = !queriesLiveEnabled;
+      const btn = document.getElementById('q-live-toggle');
+      const pill = document.getElementById('q-live-pill');
+      if (btn) btn.textContent = queriesLiveEnabled ? 'Pause Live' : 'Resume Live';
+      if (pill) {
+        const active = queriesLiveEnabled && qState.offset === 0;
+        pill.className = `pill ${active ? 'pill-green' : 'pill-amber'}`;
+        pill.innerHTML = `<span class="dot ${active ? 'dot-green' : 'dot-amber'}"></span> ${qState.offset > 0 ? 'Page ' + (Math.floor(qState.offset / qState.limit) + 1) : (queriesLiveEnabled ? 'Live (SSE)' : 'Paused')}`;
+      }
+      if (queriesLiveEnabled && qState.offset === 0) startQueriesStream();
+      else stopQueriesStream();
+    };
+
+    startQueriesStream();
   };
 
   /* ==================== Live Tail Log ==================== */
