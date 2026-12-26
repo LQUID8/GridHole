@@ -340,7 +340,8 @@
       LQ.state.uptimeTab = null;
     }
     let liveEnabled = true;
-    let latestTargets = (await LQ.api('GET', '/api/uptime?hours=24')).targets || [];
+    let uptimeHours = LQ.state.uptimeHours || 120;
+    let latestTargets = (await LQ.api('GET', `/api/uptime?hours=${uptimeHours}`)).targets || [];
     let wanData = { incidents: [], openOutage: null, publicIp: '' };
     let dockerData = { available: true, containers: [] };
     let dnsBenchData = { results: [], fastest: null, checkedAt: null };
@@ -419,7 +420,15 @@
             <button class="btn btn-xs" type="button" data-port-preset="8080" data-port-name="WebUI">8080 (WebUI)</button>
           </div>
         </div>
+        <div class="row-gap" style="justify-content:space-between;margin-bottom:10px;flex-wrap:wrap;">
+          <div class="small-text muted">Showing history window: <strong id="up-win-label">${uptimeHours === 120 ? '5 Days (120h)' : '24 Hours'}</strong></div>
+          <div class="filter-pills">
+            <button class="filter-pill ${uptimeHours === 24 ? 'active' : ''}" data-up-hours="24" type="button">24 Hours</button>
+            <button class="filter-pill ${uptimeHours === 120 ? 'active' : ''}" data-up-hours="120" type="button">5 Days (120h)</button>
+          </div>
+        </div>
         <div class="grid-2" id="up-targets-grid"></div>
+        <div class="card" id="up-drop-log-card" style="margin-top:14px;"></div>
       ` : ''}
 
       ${uptimeTab === 'wan' ? `
@@ -521,12 +530,15 @@
       latestTargets = targets || [];
       const grid = document.getElementById('up-targets-grid');
       if (!grid || LQ.state.route !== 'uptime' || uptimeTab !== 'targets') return;
+      const winLabel = uptimeHours >= 24 ? `${Math.round(uptimeHours / 24)}d` : `${uptimeHours}h`;
       grid.innerHTML = latestTargets.length ? latestTargets.map((t) => {
         const stPill = t.last_alive === null
           ? '<span class="pill">Pending</span>'
           : (t.last_alive ? `<span class="pill pill-green">UP &bull; ${t.last_rtt_ms ?? '-'} ms</span>` : '<span class="pill pill-red">DOWN</span>');
         const isTcp = t.probe_type === 'tcp' && t.port;
         const addrLabel = isTcp ? `${t.host}:${t.port}` : t.host;
+        const samples = t.history?.samples || [];
+        const downSamples = samples.filter((s) => s.alive === 0);
         return `
           <div class="card stack-sm" style="margin-bottom:0;">
             <div class="card-header" style="margin-bottom:4px;">
@@ -541,20 +553,49 @@
                 <button class="btn btn-xs btn-danger" data-del-up="${t.id}">Remove</button>
               </div>
             </div>
-            <div>${buildSparklineSvg(t.history?.samples)}</div>
+            <div>${buildSparklineSvg(samples)}</div>
             <div class="row-gap small-text muted" style="justify-content:space-between;">
-              <span>24h Uptime: <strong>${t.history?.uptime_percent !== null && t.history?.uptime_percent !== undefined ? t.history.uptime_percent + '%' : '-'}</strong></span>
+              <span>${winLabel} Uptime: <strong>${t.history?.uptime_percent !== null && t.history?.uptime_percent !== undefined ? t.history.uptime_percent + '%' : '-'}</strong></span>
               <span>Avg RTT: <strong>${t.history?.avg_rtt_ms !== null && t.history?.avg_rtt_ms !== undefined ? t.history.avg_rtt_ms + ' ms' : '-'}</strong></span>
-              <span>Loss: <strong>${t.last_loss ?? 0}%</strong></span>
+              <span>Drops: <strong style="color:${downSamples.length > 0 ? 'var(--danger)' : '#34d399'};">${downSamples.length}</strong></span>
               <span data-up-checked="${t.id}">Checked: ${t.last_checked ? LQ.fmtRelTime(t.last_checked) : 'Never'}</span>
             </div>
           </div>`;
       }).join('') : '<div class="muted">No uptime targets configured yet.</div>';
 
+      const dropCard = document.getElementById('up-drop-log-card');
+      if (dropCard) {
+        dropCard.innerHTML = `
+          <div class="card-header">
+            <h3 class="card-title">${uptimeHours === 120 ? '5-Day' : '24-Hour'} Graph &amp; Drop Log</h3>
+            <span class="small-text muted">${latestTargets.length} monitored targets</span>
+          </div>
+          <div class="table-wrap">
+            <table>
+              <thead><tr><th>Target</th><th>Uptime (${winLabel})</th><th>Drops</th><th>Recent Drop Timestamps</th><th>${winLabel} Latency Graph</th></tr></thead>
+              <tbody>
+                ${latestTargets.length ? latestTargets.map((t) => {
+                  const samples = t.history?.samples || [];
+                  const drops = samples.filter((s) => s.alive === 0);
+                  const recentDrops = drops.slice(-4).reverse().map((s) => LQ.fmtTime(s.timestamp)).join(', ');
+                  return `
+                    <tr>
+                      <td><strong>${LQ.esc(t.name)}</strong><div class="mono small-text muted">${LQ.esc(t.host)}${t.probe_type === 'tcp' && t.port ? ':' + t.port : ''}</div></td>
+                      <td class="mono"><strong>${t.history?.uptime_percent ?? '-'}%</strong></td>
+                      <td class="mono"><span class="pill ${drops.length > 0 ? 'pill-red' : 'pill-green'}">${drops.length}</span></td>
+                      <td class="small-text mono ${drops.length > 0 ? '' : 'muted'}">${drops.length > 0 ? LQ.esc(recentDrops) : 'No drops recorded'}</td>
+                      <td style="min-width:190px;">${buildSparklineSvg(samples)}</td>
+                    </tr>`;
+                }).join('') : '<tr><td colspan="5" class="muted">No targets configured.</td></tr>'}
+              </tbody>
+            </table>
+          </div>`;
+      }
+
       grid.querySelectorAll('[data-del-up]').forEach((b) => {
         b.onclick = async () => {
           await LQ.api('DELETE', `/api/uptime/targets/${b.dataset.delUp}`);
-          const res = await LQ.api('GET', '/api/uptime?hours=24');
+          const res = await LQ.api('GET', `/api/uptime?hours=${uptimeHours}`);
           renderTargetsGrid(res.targets || []);
         };
       });
@@ -597,11 +638,19 @@
           document.getElementById('up-name').value = '';
           document.getElementById('up-host').value = '';
           portInputEl.value = '';
-          const res = await LQ.api('GET', '/api/uptime?hours=24');
+          const res = await LQ.api('GET', `/api/uptime?hours=${uptimeHours}`);
           renderTargetsGrid(res.targets || []);
           LQ.toast('Target added and probed', 'success');
         } catch (err) { LQ.toast(err.message, 'error'); }
       };
+
+      el.querySelectorAll('[data-up-hours]').forEach((btn) => {
+        btn.onclick = () => {
+          uptimeHours = Number(btn.dataset.upHours) || 120;
+          LQ.state.uptimeHours = uptimeHours;
+          v.uptime(el);
+        };
+      });
     }
 
     function renderHostMonitor(hd) {
@@ -881,7 +930,7 @@
       }
       if (uptimeTab !== 'targets') return;
       try {
-        uptimeStream = new EventSource('/api/uptime/stream?hours=24');
+        uptimeStream = new EventSource(`/api/uptime/stream?hours=${uptimeHours}`);
         uptimeStream.addEventListener('uptime', (evt) => {
           if (LQ.state.route !== 'uptime' || uptimeTab !== 'targets' || !document.getElementById('up-targets-grid')) {
             stopUptimeLive();
@@ -933,7 +982,7 @@
       try {
         if (uptimeTab === 'targets') {
           await LQ.api('POST', '/api/uptime/probe', {});
-          const res = await LQ.api('GET', '/api/uptime?hours=24');
+          const res = await LQ.api('GET', `/api/uptime?hours=${uptimeHours}`);
           renderTargetsGrid(res.targets || []);
           const updEl = document.getElementById('up-last-upd');
           if (updEl) updEl.textContent = `Updated ${new Date().toLocaleTimeString()}`;
@@ -957,89 +1006,138 @@
     const data = await LQ.api('GET', '/api/topology');
     const devices = (data.devices || []).filter((d) => !topoOnlineOnly || d.online);
 
-    const w = 1100;
-    const cols = Math.max(4, Math.min(8, Math.ceil(Math.sqrt(Math.max(1, devices.length) * 2))));
+    const w = 1140;
+    const cols = Math.max(4, Math.min(7, Math.ceil(Math.sqrt(Math.max(1, devices.length) * 1.8))));
     const rows = Math.max(1, Math.ceil(devices.length / cols));
-    const h = Math.max(460, 290 + rows * 95);
+    const h = Math.max(520, 345 + rows * 96);
 
-    const wanX = w / 2, wanY = 48;
-    const gwX = w / 2, gwY = 135;
-    const srvX = w / 2, srvY = 225;
+    const wanX = w / 2, wanY = 52;
+    const gwX = w / 2, gwY = 148;
+    const srvX = w / 2, srvY = 246;
 
     const lines = [
-      `<line x1="${wanX}" y1="${wanY + 22}" x2="${gwX}" y2="${gwY - 22}" stroke="#0ea5e9" stroke-width="2" stroke-dasharray="5,4"/>`,
-      `<line x1="${gwX}" y1="${gwY + 22}" x2="${srvX}" y2="${srvY - 22}" stroke="#22c55e" stroke-width="2.5"/>`
+      `<path class="topo-flow-line topo-flow-cyan" d="M ${wanX} ${wanY + 26} C ${wanX} ${wanY + 55}, ${gwX} ${gwY - 55}, ${gwX} ${gwY - 26}" />`,
+      `<path class="topo-flow-line topo-flow-emerald" d="M ${gwX} ${gwY + 26} C ${gwX} ${gwY + 55}, ${srvX} ${srvY - 55}, ${srvX} ${srvY - 26}" />`
     ];
 
     const nodes = [];
-    const colSpan = (w - 140) / Math.max(1, cols - 1);
+    const colSpan = (w - 170) / Math.max(1, cols - 1);
 
     devices.forEach((d, idx) => {
       const r = Math.floor(idx / cols);
       const c = idx % cols;
-      const x = cols === 1 ? w / 2 : (70 + c * colSpan);
-      const y = 330 + r * 92;
+      const x = cols === 1 ? w / 2 : (85 + c * colSpan);
+      const y = 372 + r * 92;
 
-      const strokeCol = !d.online ? '#64748b' : (d.risks?.length || d.block_percent_24h > 30 ? '#ef4444' : (d.unexpected ? '#f59e0b' : '#22c55e'));
-      lines.push(`<line x1="${srvX}" y1="${srvY + 22}" x2="${x}" y2="${y - 20}" stroke="${strokeCol}" stroke-width="1.2" opacity="0.45"/>`);
+      const isRisk = Boolean(d.risks?.length || d.block_percent_24h > 30);
+      const dotCls = !d.online ? 'topo-dot-muted' : (isRisk ? 'topo-dot-red' : (d.unexpected ? 'topo-dot-amber' : 'topo-dot-green'));
+      const flowCls = !d.online ? '' : (isRisk ? 'topo-flow-line topo-flow-crimson' : (d.unexpected ? 'topo-flow-line topo-flow-amber' : 'topo-flow-line topo-flow-cyan'));
+      const midY = srvY + 28 + Math.min(48, (y - srvY) * 0.35);
+
+      if (d.online) {
+        lines.push(`<path class="${flowCls}" style="opacity:0.65;stroke-width:1.6;" d="M ${srvX} ${srvY + 26} C ${srvX} ${midY}, ${x} ${midY}, ${x} ${y - 26}" />`);
+      } else {
+        lines.push(`<path fill="none" stroke="rgba(100,116,139,0.28)" stroke-width="1.2" stroke-dasharray="4 6" d="M ${srvX} ${srvY + 26} C ${srvX} ${midY}, ${x} ${midY}, ${x} ${y - 26}" />`);
+      }
 
       const shortName = (d.display_name || d.ip).slice(0, 15);
+      const qSub = d.total_queries_24h ? `${LQ.fmtNum(d.total_queries_24h)} q` : '';
       nodes.push(`
-        <g class="topo-node" data-id="${d.id}" style="cursor:pointer;">
-          <rect x="${x - 58}" y="${y - 22}" width="116" height="44" rx="9" fill="var(--surface-2)" stroke="${strokeCol}" stroke-width="2"/>
-          <text x="${x}" y="${y - 3}" text-anchor="middle" fill="var(--text)" font-size="11.5" font-weight="700">${LQ.esc(shortName)}</text>
-          <text x="${x}" y="${y + 13}" text-anchor="middle" fill="var(--muted)" font-size="10" font-family="monospace">${LQ.esc(d.ip)}</text>
+        <g class="topo-node-group topo-node" data-id="${d.id}" transform="translate(${x - 68}, ${y - 26})">
+          <rect class="topo-node-box" width="136" height="52" rx="10" />
+          <circle class="${dotCls}" cx="15" cy="26" r="4.5" />
+          <text x="27" y="21" class="topo-node-title">${LQ.esc(shortName)}</text>
+          <text x="27" y="37" class="topo-node-ip">${LQ.esc(d.ip)}</text>
+          ${qSub ? `<text x="126" y="42" text-anchor="end" class="topo-node-meta" style="font-size:9px;opacity:0.85;">${LQ.esc(qSub)}</text>` : ''}
         </g>`);
     });
 
-    const wanLatency = data.wanTarget?.last_rtt_ms ? `${data.wanTarget.last_rtt_ms}ms` : 'WAN';
+    const wanLatency = data.wanTarget?.last_rtt_ms ? `${data.wanTarget.last_rtt_ms} ms` : 'WAN Active';
 
     el.innerHTML = `
       <div class="page-header">
         <div>
           <h2>Interactive Network Topology</h2>
-          <div class="page-sub">Live visual map of WAN &rarr; Router &rarr; LQUID8 DNS &rarr; LAN Devices (click any device to inspect DNS queries &amp; blocks)</div>
+          <div class="page-sub">Live animated map of WAN &rarr; Router &rarr; GridHole DNS &rarr; LAN Devices (click any device to inspect DNS queries &amp; blocks)</div>
         </div>
         <div class="row-gap">
+          <span class="pill pill-green" id="topo-live-pill"><span class="dot dot-green"></span> Live</span>
           <label class="inline-check small-text"><input type="checkbox" id="topo-on" ${topoOnlineOnly ? 'checked' : ''}> Online devices only</label>
-          <button class="btn btn-sm" id="topo-ref">Refresh</button>
+          <button class="btn btn-sm" id="topo-anim-btn" type="button">Pause Flow</button>
+          <button class="btn btn-sm btn-primary" id="topo-ref" type="button">Refresh</button>
         </div>
       </div>
 
-      <div class="card" style="overflow-x:auto;">
-        <div class="row-gap small-text" style="margin-bottom:10px;">
-          <span class="pill pill-green">Online / Clean</span>
+      <div class="card">
+        <div class="row-gap small-text" style="margin-bottom:12px;flex-wrap:wrap;">
+          <span class="pill pill-blue">Permitted / Clean</span>
+          <span class="pill pill-green">Local / Cached</span>
           <span class="pill pill-amber">Unexpected Device</span>
           <span class="pill pill-red">High Block % or Risk</span>
           <span class="pill">Offline</span>
           <span class="pill pill-purple">mDNS: ${data.passive?.mdnsRunning ? 'Active (' + data.passive.mdnsPacketsSeen + ' pkts)' : 'Off'}</span>
         </div>
-        <svg viewBox="0 0 ${w} ${h}" style="width:100%;min-width:720px;height:auto;display:block;">
-          ${lines.join('')}
-          <g>
-            <rect x="${wanX - 85}" y="${wanY - 22}" width="170" height="44" rx="10" fill="rgba(14,165,233,0.16)" stroke="#0ea5e9" stroke-width="2"/>
-            <text x="${wanX}" y="${wanY - 2}" text-anchor="middle" fill="var(--text)" font-size="12.5" font-weight="700">Internet / WAN</text>
-            <text x="${wanX}" y="${wanY + 13}" text-anchor="middle" fill="#38bdf8" font-size="10.5">${LQ.esc(wanLatency)}</text>
-          </g>
-          <g>
-            <rect x="${gwX - 95}" y="${gwY - 22}" width="190" height="44" rx="10" fill="var(--surface-2)" stroke="#38bdf8" stroke-width="2"/>
-            <text x="${gwX}" y="${gwY - 2}" text-anchor="middle" fill="var(--text)" font-size="12.5" font-weight="700">Router / Gateway</text>
-            <text x="${gwX}" y="${gwY + 13}" text-anchor="middle" fill="var(--muted)" font-size="10.5" font-family="monospace">${LQ.esc(data.gatewayIp || 'Auto Gateway')}</text>
-          </g>
-          <g>
-            <rect x="${srvX - 115}" y="${srvY - 22}" width="230" height="44" rx="10" fill="rgba(34,197,94,0.16)" stroke="#22c55e" stroke-width="2.5"/>
-            <text x="${srvX}" y="${srvY - 2}" text-anchor="middle" fill="var(--text)" font-size="12.5" font-weight="800">GridHole by LQUID8</text>
-            <text x="${srvX}" y="${srvY + 13}" text-anchor="middle" fill="#4ade80" font-size="10.5" font-family="monospace">${LQ.esc(data.hostIp)} (${devices.length} shown)</text>
-          </g>
-          ${nodes.join('')}
-        </svg>
+        <div class="topo-minimap-wrap" id="full-topo-wrap" style="overflow-x:auto;">
+          <svg viewBox="0 0 ${w} ${h}" style="width:100%;min-width:780px;height:auto;display:block;">
+            <rect x="20" y="316" width="${w - 40}" height="${h - 334}" rx="16" fill="rgba(6,182,212,0.03)" stroke="rgba(255,255,255,0.07)" stroke-dasharray="5 5" />
+            <text x="38" y="336" class="topo-node-ip" style="fill:#64748b;font-size:10.5px;letter-spacing:0.06em;">LOCAL LAN DEVICES &bull; CLICK ANY NODE TO INSPECT</text>
+
+            ${lines.join('')}
+
+            <g class="topo-node-group" transform="translate(${wanX - 102}, ${wanY - 26})">
+              <rect class="topo-node-box" width="204" height="52" rx="12" style="stroke:rgba(6,182,212,0.55);" />
+              <circle class="topo-dot-green" cx="18" cy="26" r="5" />
+              <text x="32" y="22" class="topo-node-title">Internet / Upstream WAN</text>
+              <text x="32" y="38" class="topo-node-meta">${LQ.esc(wanLatency)}</text>
+            </g>
+
+            <g class="topo-node-group" transform="translate(${gwX - 106}, ${gwY - 26})">
+              <rect class="topo-node-box" width="212" height="52" rx="12" style="stroke:rgba(56,189,248,0.45);" />
+              <circle class="topo-dot-green" cx="18" cy="26" r="5" />
+              <text x="32" y="22" class="topo-node-title">Router / Gateway</text>
+              <text x="32" y="38" class="topo-node-ip">${LQ.esc(data.gatewayIp || 'Auto Gateway')}</text>
+            </g>
+
+            <g class="topo-node-group" transform="translate(${srvX - 125}, ${srvY - 26})">
+              <rect class="topo-node-box" width="250" height="54" rx="12" style="stroke:rgba(16,185,129,0.65);" />
+              <circle class="topo-dot-green" cx="18" cy="27" r="5.5" />
+              <text x="32" y="22" class="topo-node-title">GridHole by LQUID8</text>
+              <text x="32" y="39" class="topo-node-ip" style="fill:#34d399;">${LQ.esc(data.hostIp)} &bull; ${devices.length} shown</text>
+            </g>
+
+            ${nodes.join('')}
+          </svg>
+        </div>
       </div>`;
 
     document.getElementById('topo-on').onchange = (e) => { topoOnlineOnly = e.target.checked; v.topology(el); };
     document.getElementById('topo-ref').onclick = () => v.topology(el);
+    const animBtn = document.getElementById('topo-anim-btn');
+    const wrapEl = document.getElementById('full-topo-wrap');
+    if (animBtn && wrapEl) {
+      animBtn.onclick = () => {
+        const paused = wrapEl.classList.toggle('paused');
+        animBtn.textContent = paused ? 'Resume Flow' : 'Pause Flow';
+      };
+    }
     el.querySelectorAll('.topo-node').forEach((g) => {
       g.onclick = () => LQ.openDeviceInspector(Number(g.dataset.id));
     });
+
+    if (window.__lqTopoTimer) {
+      clearInterval(window.__lqTopoTimer);
+      window.__lqTopoTimer = null;
+    }
+    window.__lqTopoTimer = setInterval(() => {
+      if (LQ.state.route !== 'topology' || !document.getElementById('full-topo-wrap')) {
+        clearInterval(window.__lqTopoTimer);
+        window.__lqTopoTimer = null;
+        return;
+      }
+      if (!document.hidden && !document.getElementById('drawer-root')?.innerHTML) {
+        v.topology(el).catch(() => {});
+      }
+    }, 10000);
   };
 
   /* ==================== DNS Security: Unbound, DoT & Bypass Guard ==================== */

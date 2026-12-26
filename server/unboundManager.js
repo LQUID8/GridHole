@@ -7,6 +7,8 @@ const db = require('./db');
 
 let unboundProc = null;
 let lastError = '';
+let stopping = false;
+let restartTimer = null;
 
 function buildUnboundConfig(port = 5335) {
   const safePort = Number(port) || 5335;
@@ -43,6 +45,11 @@ server:
 }
 
 async function stopUnbound() {
+  stopping = true;
+  if (restartTimer) {
+    clearTimeout(restartTimer);
+    restartTimer = null;
+  }
   if (unboundProc) {
     try { unboundProc.kill('SIGTERM'); } catch { /* ignore */ }
     unboundProc = null;
@@ -52,6 +59,7 @@ async function stopUnbound() {
 async function syncUnboundService() {
   const settings = db.getSettings();
   await stopUnbound();
+  stopping = false;
   lastError = '';
 
   if (!settings.dns?.unboundEnabled) {
@@ -83,7 +91,19 @@ async function syncUnboundService() {
       if (code && code !== 0) {
         lastError = `unbound exited with code ${code}`;
       }
-      unboundProc = null;
+      if (unboundProc === child) {
+        unboundProc = null;
+      }
+      if (!stopping && db.getSettings().dns?.unboundEnabled) {
+        if (restartTimer) clearTimeout(restartTimer);
+        restartTimer = setTimeout(() => {
+          restartTimer = null;
+          if (!stopping && db.getSettings().dns?.unboundEnabled) {
+            syncUnboundService().catch(() => {});
+          }
+        }, 2000);
+        restartTimer.unref?.();
+      }
     });
     return { enabled: true, running: true, port, confPath };
   } catch (err) {

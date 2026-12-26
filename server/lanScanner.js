@@ -326,7 +326,7 @@ function parseIpNeighJson(jsonText) {
     if (!ip || !mac || mac === '00:00:00:00:00:00') continue;
     if (state.includes('FAILED') || state.includes('INCOMPLETE')) continue;
     if (/^fe80:/i.test(ip)) continue; // Skip link-local IPv6
-    results.push({ ip, mac, iface: row.dev || '', source: 'neigh' });
+    results.push({ ip, mac, iface: row.dev || '', state, source: 'neigh' });
   }
   return results;
 }

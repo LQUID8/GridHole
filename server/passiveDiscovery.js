@@ -192,22 +192,29 @@ async function runArpWatchTick() {
   const beforeDevices = db.listLanDevicesRaw();
   const discovered = new Map();
 
+  let gotNeigh = false;
   try {
-    if (fs.existsSync('/proc/net/arp')) {
-      for (const item of lanScanner.parseProcNetArp(fs.readFileSync('/proc/net/arp', 'utf8'))) {
+    const { stdout } = await execFileAsync('ip', ['-j', 'neigh', 'show'], { timeout: 3000 });
+    gotNeigh = true;
+    for (const item of lanScanner.parseIpNeighJson(stdout)) {
+      if (item.ip.includes(':')) continue;
+      // Only treat actively REACHABLE/PERMANENT neighbors as live; STALE entries remain in kernel cache long after a device leaves.
+      const st = Array.isArray(item.state) ? item.state : [];
+      if (st.includes('REACHABLE') || st.includes('PERMANENT')) {
         discovered.set(item.ip, item);
       }
     }
   } catch { /* ignore */ }
 
-  try {
-    const { stdout } = await execFileAsync('ip', ['-j', 'neigh', 'show'], { timeout: 3000 });
-    for (const item of lanScanner.parseIpNeighJson(stdout)) {
-      if (!item.ip.includes(':')) {
-        discovered.set(item.ip, item);
+  if (!gotNeigh) {
+    try {
+      if (fs.existsSync('/proc/net/arp')) {
+        for (const item of lanScanner.parseProcNetArp(fs.readFileSync('/proc/net/arp', 'utf8'))) {
+          discovered.set(item.ip, item);
+        }
       }
-    }
-  } catch { /* ignore */ }
+    } catch { /* ignore */ }
+  }
 
   if (discovered.size === 0) return;
 

@@ -861,6 +861,13 @@ function sendDotUpstream(wireQuery, host, port = 853, servername = '', timeoutMs
   });
 }
 
+let unboundConsecutiveFailures = 0;
+let unboundBypassUntil = 0;
+
+function isLoopbackHost(host) {
+  return host === '127.0.0.1' || host === '::1' || host === 'localhost';
+}
+
 async function forwardToUpstreams(queryPacket, upstreamSpecs) {
   if (typeof customUpstreamForwarder === 'function') {
     return customUpstreamForwarder(queryPacket, upstreamSpecs);
@@ -871,10 +878,16 @@ async function forwardToUpstreams(queryPacket, upstreamSpecs) {
     type: 'query'
   });
 
+  const now = Date.now();
+  const parsedSpecs = upstreamSpecs.map(parseUpstreamSpec).filter(Boolean);
+  const hasNonLoopbackFallback = parsedSpecs.some((s) => !isLoopbackHost(s.host));
+
   let lastErr = null;
-  for (const rawSpec of upstreamSpecs) {
-    const spec = parseUpstreamSpec(rawSpec);
-    if (!spec) continue;
+  for (const spec of parsedSpecs) {
+    if (isLoopbackHost(spec.host) && hasNonLoopbackFallback && now < unboundBypassUntil) {
+      continue;
+    }
+    const isLocal = isLoopbackHost(spec.host);
     try {
       if (spec.kind === 'doh') {
         const decoded = await sendDohUpstream(wire, spec.url);
@@ -886,18 +899,31 @@ async function forwardToUpstreams(queryPacket, upstreamSpecs) {
       }
       let decoded;
       try {
-        decoded = await sendUdpUpstream(wire, spec.host, spec.port);
+        decoded = await sendUdpUpstream(wire, spec.host, spec.port, isLocal ? 1200 : 2500);
         if (decoded.flag_tc) {
-          decoded = await sendTcpUpstream(wire, spec.host, spec.port);
+          decoded = await sendTcpUpstream(wire, spec.host, spec.port, isLocal ? 1000 : 3000);
         }
       } catch (udpErr) {
-        decoded = await sendTcpUpstream(wire, spec.host, spec.port).catch(() => {
+        if (isLocal && /timed out/i.test(udpErr?.message || '')) {
+          throw udpErr;
+        }
+        decoded = await sendTcpUpstream(wire, spec.host, spec.port, isLocal ? 1000 : 3000).catch(() => {
           throw udpErr;
         });
+      }
+      if (isLocal) {
+        unboundConsecutiveFailures = 0;
+        unboundBypassUntil = 0;
       }
       return { decoded, upstream: spec.label };
     } catch (err) {
       lastErr = err;
+      if (isLocal) {
+        unboundConsecutiveFailures++;
+        if (unboundConsecutiveFailures >= 3) {
+          unboundBypassUntil = Date.now() + 30000;
+        }
+      }
     }
   }
   throw lastErr || new Error('No upstream DNS servers configured');
@@ -1080,7 +1106,8 @@ async function handleDnsPacket(rawBuffer, remoteIp, isTcp = false) {
   const lanDev = db.getLanDeviceByIp(clientIp);
   const devCustomDnsList = String(lanDev?.custom_dns || '').trim().split(/[,\s]+/).filter(Boolean);
   const devBypassPihole = Boolean(lanDev?.bypass_pihole);
-  const cacheKey = `${devBypassPihole ? 'bypass' : groupKey}|${devCustomDnsList.join(',')}|${qname}|${qtype}`;
+  const devBlockAllDns = Boolean(lanDev?.block_all_dns);
+  const cacheKey = `${devBlockAllDns ? 'blkall' : (devBypassPihole ? 'bypass' : groupKey)}|${devCustomDnsList.join(',')}|${qname}|${qtype}`;
 
   // 7. Check Cache (group-aware)
   const cached = dnsCache.get(cacheKey);
@@ -1117,6 +1144,30 @@ async function handleDnsPacket(rawBuffer, remoteIp, isTcp = false) {
     return resp;
   }
   cacheMisses++;
+
+  // 7b. Per-Device Total DNS Cutoff (routes all queries for this device to 0.0.0.0 / ::)
+  if (devBlockAllDns) {
+    const blockedPkt = buildBlockedPacket(queryPacket, question, 'NULL');
+    setCacheEntry(cacheKey, {
+      rcode: blockedPkt.rcode,
+      answers: blockedPkt.answers,
+      blocked: true,
+      status: 'DENYLIST',
+      reply_type: blockedPkt.reply_type,
+      rule_source: 'device-block-all'
+    }, settings.dns?.minTtl, blockedPkt.answers, settings.dns?.cacheSize);
+    recordQueryEvent({
+      timestamp: Date.now(),
+      type: qtype,
+      domain: qname,
+      client_ip: clientIp,
+      status: 'DENYLIST',
+      reply_type: blockedPkt.reply_type,
+      reply_time_ms: elapsedMs(),
+      rule_source: 'device-block-all'
+    }, settings);
+    return encodeDnsResponse(blockedPkt);
+  }
 
   // 8. Evaluate Pi-hole blocking chain (+ Service Blockers, Schedules, DoH Bypass)
   const isBypassCandidate = servicesCatalog.isDohBypassDomain(qname);
@@ -1163,13 +1214,15 @@ async function handleDnsPacket(rawBuffer, remoteIp, isTcp = false) {
   }
 
   // 8b. SafeSearch CNAME Enforcement (per-group, skipped when device bypasses Pi-hole)
+  const configuredUpstreams = settings.dns?.upstreams?.length ? settings.dns.upstreams : ['1.1.1.1', '1.0.0.1'];
+  const unboundSpec = `127.0.0.1#${Number(settings.dns?.unboundPort || 5335)}`;
   const upstreams = condTarget
     ? [condTarget]
     : (devCustomDnsList.length > 0
       ? devCustomDnsList
       : (settings.dns?.unboundEnabled
-        ? [`127.0.0.1#${Number(settings.dns.unboundPort || 5335)}`]
-        : (settings.dns?.upstreams?.length ? settings.dns.upstreams : ['1.1.1.1', '1.0.0.1'])));
+        ? [unboundSpec, ...configuredUpstreams.filter((u) => u !== unboundSpec)]
+        : configuredUpstreams));
 
   if (!devBypassPihole && (qtype === 'A' || qtype === 'AAAA')) {
     const safeRule = db.getSafeSearchRuleForGroups(clientGroups);

@@ -6,6 +6,7 @@ window.LQ = window.LQ || {};
   LQ.state = {
     auth: { setupRequired: false, authenticated: false, user: null, theme: 'dark' },
     route: 'dashboard',
+    sidebarCollapsed: true,
     summary: null,
     wizardStep: 1,
     wizardData: {
@@ -206,8 +207,111 @@ window.LQ = window.LQ || {};
   };
 
   // Pure Canvas Charts (Zero CDN)
-  LQ.drawOvertimeChart = function (canvas, buckets) {
+  const overtimeChartInstances = new WeakMap();
+
+  LQ.drawOvertimeChart = function (canvas, buckets, opts = {}) {
     if (!canvas) return;
+    const mode = opts.mode === 'area' ? 'area' : 'bar';
+    const vis = opts.visible || { permitted: true, cached: true, blocked: true };
+
+    if (typeof window.Chart === 'function') {
+      const prev = overtimeChartInstances.get(canvas);
+      const list = Array.isArray(buckets) ? buckets : [];
+      const labels = list.map((b) => {
+        const d = new Date(b.timestamp);
+        return `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
+      });
+      const permittedData = list.map((b) => Math.max(0, Number(b.total || 0) - Number(b.blocked || 0) - Number(b.cached || 0)));
+      const cachedData = list.map((b) => Number(b.cached || 0));
+      const blockedData = list.map((b) => Number(b.blocked || 0));
+
+      const isArea = mode === 'area';
+      const targetType = isArea ? 'line' : 'bar';
+      const datasets = [];
+      if (vis.permitted !== false) {
+        datasets.push({
+          label: 'Permitted',
+          data: permittedData,
+          backgroundColor: isArea ? 'rgba(6, 182, 212, 0.28)' : 'rgba(6, 182, 212, 0.85)',
+          borderColor: '#06b6d4',
+          borderWidth: isArea ? 2 : 0,
+          fill: isArea ? 'origin' : false,
+          tension: 0.35,
+          pointRadius: 0
+        });
+      }
+      if (vis.cached !== false) {
+        datasets.push({
+          label: 'Cached',
+          data: cachedData,
+          backgroundColor: isArea ? 'rgba(16, 185, 129, 0.28)' : 'rgba(16, 185, 129, 0.85)',
+          borderColor: '#10b981',
+          borderWidth: isArea ? 2 : 0,
+          fill: isArea ? 'origin' : false,
+          tension: 0.35,
+          pointRadius: 0
+        });
+      }
+      if (vis.blocked !== false) {
+        datasets.push({
+          label: 'Blocked',
+          data: blockedData,
+          backgroundColor: isArea ? 'rgba(239, 68, 68, 0.28)' : 'rgba(239, 68, 68, 0.88)',
+          borderColor: '#ef4444',
+          borderWidth: isArea ? 2 : 0,
+          fill: isArea ? 'origin' : false,
+          tension: 0.35,
+          pointRadius: 0
+        });
+      }
+
+      if (prev && prev.config && prev.config.type === targetType) {
+        prev.data.labels = labels;
+        prev.data.datasets = datasets;
+        prev.update('none');
+        return;
+      }
+      if (prev) {
+        try { prev.destroy(); } catch { /* ignore */ }
+      }
+
+      const chart = new window.Chart(canvas.getContext('2d'), {
+        type: targetType,
+        data: { labels, datasets },
+        options: {
+          responsive: true,
+          maintainAspectRatio: false,
+          animation: { duration: 220 },
+          interaction: { mode: 'index', intersect: false },
+          plugins: {
+            legend: { display: false },
+            tooltip: {
+              backgroundColor: 'rgba(10, 14, 23, 0.94)',
+              borderColor: 'rgba(255,255,255,0.12)',
+              borderWidth: 1,
+              titleFont: { family: "'JetBrains Mono', monospace", size: 11 },
+              bodyFont: { family: "'JetBrains Mono', monospace", size: 11 }
+            }
+          },
+          scales: {
+            x: {
+              stacked: true,
+              grid: { color: 'rgba(255,255,255,0.04)' },
+              ticks: { color: '#94a3b8', maxTicksLimit: 8, font: { family: "'JetBrains Mono', monospace", size: 10 } }
+            },
+            y: {
+              stacked: true,
+              beginAtZero: true,
+              grid: { color: 'rgba(255,255,255,0.06)' },
+              ticks: { color: '#94a3b8', font: { family: "'JetBrains Mono', monospace", size: 10 } }
+            }
+          }
+        }
+      });
+      overtimeChartInstances.set(canvas, chart);
+      return;
+    }
+
     const dpr = window.devicePixelRatio || 1;
     const rect = canvas.getBoundingClientRect();
     const w = Math.max(300, rect.width || 600);
@@ -289,7 +393,7 @@ window.LQ = window.LQ || {};
     }
   };
 
-  LQ.drawHBarList = function (container, rows, labelKey, valueKey, color = '#0ea5e9') {
+  LQ.drawHBarList = function (container, rows, labelKey, valueKey, color = '#06b6d4') {
     if (!container) return;
     if (!rows || rows.length === 0) {
       container.innerHTML = '<div class="muted small-text">No data yet.</div>';
@@ -300,13 +404,13 @@ window.LQ = window.LQ || {};
       const val = Number(r[valueKey] || 0);
       const pct = Math.round((val / max) * 100);
       return `
-        <div style="margin-bottom:9px;">
-          <div style="display:flex;justify-content:space-between;font-size:12.5px;margin-bottom:3px;">
+        <div class="hbar-row">
+          <div style="display:flex;justify-content:space-between;font-size:12.5px;margin-bottom:4px;">
             <span class="mono">${LQ.esc(r[labelKey] || '-')}</span>
-            <strong>${LQ.fmtNum(val)}</strong>
+            <strong class="mono">${LQ.fmtNum(val)}</strong>
           </div>
           <div class="progress-bar-bg">
-            <div style="height:100%;width:${pct}%;background:${color};border-radius:999px;"></div>
+            <div class="hbar-fill" style="width:${pct}%;background:${color};box-shadow:0 0 8px ${color}88;"></div>
           </div>
         </div>
       `;
@@ -824,7 +928,7 @@ window.LQ = window.LQ || {};
       items: [
         { id: 'lists', label: 'GitHub & Blocklists', icon: 'lists', badgeHtml: '<span class="nav-badge" id="nav-grav-badge">0</span>' },
         { id: 'domains', label: 'Domains (Allow/Deny)', icon: 'domains' },
-        { id: 'local-dns', label: 'Local DNS & CNAMEs', icon: 'localdns' },
+        { id: 'local-dns', label: 'Local DNS & HTTPS', icon: 'localdns' },
         { id: 'dhcp', label: 'DHCP Server & Leases', icon: 'dhcp' },
         { id: 'gravity', label: 'Update Gravity', icon: 'gravity' },
         { id: 'search', label: 'Search Lists', icon: 'search' }
@@ -837,6 +941,7 @@ window.LQ = window.LQ || {};
         { id: 'app-blockers', label: 'Apps & SafeSearch', icon: 'lists' },
         { id: 'dns-security', label: 'Unbound & Bypass Guard', icon: 'diag' },
         { id: 'security-guard', label: 'Port & Exposure Guard', icon: 'diag' },
+        { id: 'firewall', label: 'Firewall (UFW)', icon: 'diag' },
         { id: 'threat-audit', label: 'Threat & Audit Log', icon: 'diag' },
         { id: 'virustotal', label: 'VirusTotal Scanner', icon: 'diag' },
         { id: 'groups', label: 'Groups', icon: 'groups' },
@@ -915,6 +1020,7 @@ window.LQ = window.LQ || {};
       <div class="app-shell">
         <header class="topbar">
           <button class="btn btn-sm btn-ghost mobile-menu-btn" id="mobile-menu-toggle" type="button">Menu</button>
+          <button class="sidebar-collapse-btn" id="sidebar-collapse-toggle" type="button" title="Toggle Sidebar">&#9776;</button>
           <div class="topbar-brand" id="brand-home">
             <img src="/gridhole-icon.png" alt="GridHole" style="width:30px;height:30px;border-radius:8px;flex-shrink:0;">
             <div>
@@ -941,6 +1047,7 @@ window.LQ = window.LQ || {};
             </div>
             <button class="pill pill-blue" id="top-lan-pill" type="button" style="cursor:pointer;">LAN Devices</button>
             <button class="pill" id="top-host-pill" type="button" style="cursor:pointer;" title="Server CPU, RAM, Disk, Temp & Throughput">Server: --</button>
+            ${isAdmin ? '<button class="pill pill-green" id="top-gravity-pill" type="button" style="cursor:pointer;" title="Update Blocklists (Gravity)">Update Gravity</button>' : ''}
             <div class="dropdown-wrap">
               <button class="btn btn-sm notif-btn" id="btn-notif-menu" type="button" title="Live Notifications">
                 ${LQ.icon('bell')}
@@ -990,7 +1097,7 @@ window.LQ = window.LQ || {};
         </header>
 
         <div class="app-body">
-          <aside class="sidebar ${LQ.state.mobileMenuOpen ? 'open' : ''}" id="app-sidebar">
+          <aside class="sidebar ${LQ.state.mobileMenuOpen ? 'open' : ''} ${LQ.state.sidebarCollapsed ? 'collapsed' : ''}" id="app-sidebar">
             <div class="sidebar-search-wrap">
               <input class="sidebar-search" id="sidebar-nav-search" type="search" placeholder="Quick find page..." value="${LQ.esc(LQ.state.navFilter || '')}">
             </div>
@@ -1041,12 +1148,13 @@ window.LQ = window.LQ || {};
       navSearchEl.oninput = (e) => {
         LQ.state.navFilter = e.target.value;
         const pos = e.target.selectionStart;
-        LQ.renderShell();
-        const el2 = document.getElementById('sidebar-nav-search');
-        if (el2) {
-          el2.focus();
-          try { el2.setSelectionRange(pos, pos); } catch { /* ignore */ }
-        }
+        LQ.renderApp(true).then(() => {
+          const el2 = document.getElementById('sidebar-nav-search');
+          if (el2) {
+            el2.focus();
+            try { el2.setSelectionRange(pos, pos); } catch { /* ignore */ }
+          }
+        });
       };
     }
 
@@ -1067,6 +1175,26 @@ window.LQ = window.LQ || {};
       topHostBtn.onclick = () => {
         LQ.state.uptimeTab = 'host';
         LQ.navigate('uptime');
+      };
+    }
+
+    const collapseBtn = document.getElementById('sidebar-collapse-toggle');
+    if (collapseBtn) {
+      collapseBtn.onclick = () => {
+        LQ.state.sidebarCollapsed = !LQ.state.sidebarCollapsed;
+        const sb = document.getElementById('app-sidebar');
+        if (sb) sb.classList.toggle('collapsed', Boolean(LQ.state.sidebarCollapsed));
+      };
+    }
+
+    const topGravBtn = document.getElementById('top-gravity-pill');
+    if (topGravBtn) {
+      topGravBtn.onclick = () => {
+        if (typeof LQ.openGravityProgressModal === 'function') {
+          LQ.openGravityProgressModal();
+        } else {
+          LQ.navigate('gravity');
+        }
       };
     }
 
@@ -1115,7 +1243,7 @@ window.LQ = window.LQ || {};
         await LQ.api('POST', '/api/blocking', { enabled: false, timerSeconds: sec || null });
         await LQ.refreshSummary();
         LQ.toast(sec ? `DNS blocking paused for ${sec}s` : 'DNS blocking paused indefinitely', 'info');
-        LQ.renderShell();
+        await LQ.renderApp(true);
       };
     });
     document.querySelectorAll('[data-resume]').forEach((btn) => {
@@ -1124,7 +1252,7 @@ window.LQ = window.LQ || {};
         await LQ.api('POST', '/api/blocking', { enabled: true });
         await LQ.refreshSummary();
         LQ.toast('DNS blocking enabled', 'success');
-        LQ.renderShell();
+        await LQ.renderApp(true);
       };
     });
 
@@ -1234,6 +1362,54 @@ window.LQ = window.LQ || {};
           container.innerHTML = `<div class="form-error">Error rendering view: ${LQ.esc(err.message)}</div>`;
         }
       }
+    }
+  };
+  LQ.openGravityProgressModal = async function () {
+    const html = `
+      <div id="grav-modal-status" class="small-text muted">Downloading and compiling enabled adlists into Gravity...</div>
+      <div class="gravity-progress-track">
+        <div class="gravity-progress-fill indeterminate" id="grav-modal-bar"></div>
+      </div>
+      <div id="grav-modal-result" class="small-text mono" style="margin-top:8px;"></div>
+      <div style="display:flex;justify-content:flex-end;gap:8px;margin-top:14px;">
+        <button class="btn btn-sm" id="grav-modal-open-page" type="button">Open Gravity Page</button>
+        <button class="btn btn-sm btn-primary" id="grav-modal-close" type="button">Close</button>
+      </div>
+    `;
+    LQ.openModal('Update Gravity (Blocklists)', html, (body) => {
+      body.querySelector('#grav-modal-open-page').onclick = () => {
+        LQ.closeModal();
+        LQ.navigate('gravity');
+      };
+      body.querySelector('#grav-modal-close').onclick = () => LQ.closeModal();
+    });
+    try {
+      const res = await LQ.api('POST', '/api/gravity/update', { sync: true });
+      await LQ.refreshSummary();
+      const bar = document.getElementById('grav-modal-bar');
+      const st = document.getElementById('grav-modal-status');
+      const out = document.getElementById('grav-modal-result');
+      if (bar) {
+        bar.classList.remove('indeterminate');
+        bar.style.width = '100%';
+      }
+      if (st) st.textContent = 'Gravity update complete!';
+      if (out) {
+        const sum = res?.summary || {};
+        const doms = sum.uniqueDomains ?? sum.totalDomains ?? LQ.state.summary?.domains_being_blocked ?? 0;
+        const lists = sum.listsProcessed ?? sum.listsTotal ?? sum.lists ?? 0;
+        out.textContent = `Domains: ${LQ.fmtNum(doms)} | Lists: ${LQ.fmtNum(lists)}`;
+      }
+      LQ.toast('Gravity updated successfully', 'success');
+    } catch (err) {
+      const bar = document.getElementById('grav-modal-bar');
+      const st = document.getElementById('grav-modal-status');
+      if (bar) {
+        bar.classList.remove('indeterminate');
+        bar.style.width = '100%';
+        bar.style.background = '#ef4444';
+      }
+      if (st) st.innerHTML = `<span style="color:#ef4444;">Gravity update failed: ${LQ.esc(err.message)}</span>`;
     }
   };
 })(window.LQ);

@@ -68,7 +68,7 @@ function registerPublicAuthRoutes(app) {
       });
     }
 
-    const { username, password } = req.body || {};
+    const { username, password, totp } = req.body || {};
     const user = username
       ? auth.authenticateUser(username, password)
       : auth.authenticatePasswordOnly(password);
@@ -86,6 +86,24 @@ function registerPublicAuthRoutes(app) {
         },
         took: 0.001
       });
+    }
+
+    const secRow = db.getDb().prepare(`SELECT totp_enabled, totp_secret FROM users WHERE id = ?`).get(Number(user.id));
+    if (secRow && secRow.totp_enabled && secRow.totp_secret) {
+      if (!auth.verifyTotpCode(secRow.totp_secret, totp)) {
+        auth.recordFailedAttempt(ip);
+        return res.status(401).json({
+          session: {
+            valid: false,
+            totp: true,
+            sid: null,
+            csrf: null,
+            validity: 0,
+            message: totp ? 'invalid TOTP code' : 'TOTP code required'
+          },
+          took: 0.001
+        });
+      }
     }
 
     auth.clearAttempts(ip);

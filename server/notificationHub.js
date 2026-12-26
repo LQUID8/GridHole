@@ -78,7 +78,7 @@ function emitFromDeviceChanges(changes) {
         message: `${name}${ipStr} is no longer reachable on the network.`,
         meta: { ip: dev.ip || '', mac: dev.mac || '', deviceId: dev.id || null }
       });
-    } else if (ch.event === 'device.ip_changed') {
+    } else if (ch.event === 'device.moved' || ch.event === 'device.ip_changed') {
       emitNotification({
         event_type: 'device_ip_changed',
         severity: 'info',

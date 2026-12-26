@@ -34,6 +34,7 @@ const wanMonitor = require('./wanMonitor');
 const hostMonitor = require('./hostMonitor');
 const virusTotal = require('./virusTotal');
 const portWatcher = require('./portWatcher');
+const ufwManager = require('./ufwManager');
 
 let httpServer = null;
 let maintenanceTimer = null;
@@ -332,7 +333,7 @@ function createApp() {
     res.json(db.getStatsSummary({ hours: 1 }).blocking);
   });
 
-  app.post('/api/blocking', (req, res) => {
+  app.post('/api/blocking', auth.requireAdmin, (req, res) => {
     const { enabled, timerSeconds } = req.body || {};
     const isEnabled = Boolean(enabled);
     let disabledUntil = null;
@@ -692,6 +693,226 @@ function createApp() {
   // Local DNS & CNAME
   app.get('/api/local-dns', (req, res) => {
     res.json({ records: db.listLocalDns() });
+  });
+
+  function parseCaddyRoutes(raw) {
+    const routes = [];
+    // Support wildcard Let's Encrypt blocks (e.g. https://*.lquid8.top, https://lquid8.top { @name host ... handle @name { reverse_proxy ... } })
+    const wildcardIdx = raw.indexOf('https://*.');
+    if (wildcardIdx >= 0) {
+      const braceStart = raw.indexOf('{', wildcardIdx);
+      if (braceStart >= 0) {
+        let depth = 0;
+        let braceEnd = -1;
+        for (let i = braceStart; i < raw.length; i++) {
+          if (raw[i] === '{') depth++;
+          else if (raw[i] === '}') {
+            depth--;
+            if (depth === 0) { braceEnd = i; break; }
+          }
+        }
+        if (braceEnd > braceStart) {
+          const inner = raw.slice(braceStart + 1, braceEnd);
+          const bindMatch = inner.match(/^\s*bind\s+([^\s]+)/m);
+          const bind = bindMatch ? bindMatch[1].trim() : '192.168.68.100';
+          const matchers = new Map();
+          const hostRe = /^\s*@([a-zA-Z0-9_-]+)\s+host\s+([^\r\n]+)/gm;
+          let hm;
+          while ((hm = hostRe.exec(inner)) !== null) {
+            matchers.set(hm[1], hm[2].trim().split(/\s+/).filter(Boolean));
+          }
+          const handleRe = /handle\s+@([a-zA-Z0-9_-]+)\s*\{([\s\S]*?)\}/g;
+          let hd;
+          while ((hd = handleRe.exec(inner)) !== null) {
+            const domains = matchers.get(hd[1]) || [];
+            const pm = hd[2].match(/reverse_proxy\s+([^\s{]+)/);
+            const target = pm ? pm[1].trim() : '';
+            for (const d of domains) {
+              const domain = d.toLowerCase();
+              routes.push({
+                url: `https://${domain}`,
+                domain,
+                bind,
+                tls: 'cloudflare-wildcard',
+                target,
+                wildcard: true
+              });
+            }
+          }
+          return routes;
+        }
+      }
+    }
+    const blockRe = /(https?:\/\/[^\s{]+)\s*\{([\s\S]*?)\}/g;
+    let m;
+    while ((m = blockRe.exec(raw)) !== null) {
+      const url = m[1].trim();
+      const body = m[2] || '';
+      const domain = url.replace(/^https?:\/\//i, '').replace(/\/.*$/, '').toLowerCase();
+      const bindMatch = body.match(/^\s*bind\s+([^\s]+)/m);
+      const tlsMatch = body.match(/^\s*tls\s+([^\n]+)/m);
+      const proxyMatch = body.match(/^\s*reverse_proxy\s+([^\n]+)/m);
+      routes.push({
+        url,
+        domain,
+        bind: bindMatch ? bindMatch[1].trim() : '192.168.68.100',
+        tls: tlsMatch ? tlsMatch[1].trim() : 'internal',
+        target: proxyMatch ? proxyMatch[1].trim() : ''
+      });
+    }
+    return routes;
+  }
+
+  function isWildcardCaddyfile(raw) {
+    return /https:\/\/\*\./.test(raw);
+  }
+
+  function formatCaddyfile(routes) {
+    const header = `{\n  auto_https disable_redirects\n  admin off\n}\n`;
+    const blocks = routes.map((r) => {
+      const lines = [`https://${r.domain} {`];
+      if (r.bind) lines.push(`  bind ${r.bind}`);
+      if (r.tls && r.tls !== 'auto') lines.push(`  tls ${r.tls}`);
+      lines.push(`  reverse_proxy ${r.target}`);
+      lines.push('}');
+      return lines.join('\n');
+    });
+    return `${header}\n${blocks.join('\n\n')}\n`;
+  }
+
+  function restartCaddyContainer() {
+    return new Promise((resolve) => {
+      const http = require('node:http');
+      const req = http.request({
+        socketPath: '/var/run/docker.sock',
+        path: '/containers/caddy-proxy/restart?t=2',
+        method: 'POST'
+      }, (res) => {
+        res.resume();
+        res.on('end', () => resolve(res.statusCode >= 200 && res.statusCode < 400));
+      });
+      req.setTimeout(8000, () => { req.destroy(); resolve(false); });
+      req.on('error', () => resolve(false));
+      req.end();
+    });
+  }
+
+  function normalizeProxyInput(body = {}) {
+    const domain = String(body.domain || '').trim().toLowerCase().replace(/^https?:\/\//i, '').replace(/\/.*$/, '').replace(/:\d+$/, '');
+    if (!domain || !/^[a-z0-9.-]+\.[a-z0-9-]+$/i.test(domain)) {
+      throw new Error('Invalid domain (e.g. app.l8)');
+    }
+    const target = String(body.target || '').trim().replace(/^https?:\/\//i, '').replace(/\/+$/, '');
+    if (!target || !/^[a-z0-9.-]+(?::\d{1,5})?$/i.test(target)) {
+      throw new Error('Invalid backend target (e.g. 127.0.0.1:8085)');
+    }
+    const bind = String(body.bind || '192.168.68.100').trim();
+    if (!/^[0-9a-fA-F.:]+$/.test(bind)) {
+      throw new Error('Invalid bind IP');
+    }
+    const tls = String(body.tls || 'internal').trim() || 'internal';
+    if (/[\r\n]/.test(tls) || !/^[a-z0-9._\- ]+$/i.test(tls)) {
+      throw new Error('Invalid TLS setting');
+    }
+    return { url: `https://${domain}`, domain, bind, tls, target };
+  }
+
+  app.get('/api/local-dns/https-routes', (req, res) => {
+    const caddyPath = process.env.CADDYFILE_PATH || '/etc/caddy/Caddyfile';
+    try {
+      if (!fs.existsSync(caddyPath)) {
+        return res.json({ available: false, path: caddyPath, routes: [] });
+      }
+      const raw = fs.readFileSync(caddyPath, 'utf8');
+      const dnsList = db.listLocalDns();
+      const cnameList = db.listLocalCnames();
+      const routes = parseCaddyRoutes(raw).map((r) => {
+        const aRec = dnsList.find((d) => String(d.domain || '').toLowerCase() === r.domain);
+        const cRec = cnameList.find((d) => String(d.domain || '').toLowerCase() === r.domain);
+        return {
+          ...r,
+          dnsMatched: Boolean(aRec || cRec),
+          dnsTarget: aRec ? aRec.ip : (cRec ? `CNAME -> ${cRec.target}` : null)
+        };
+      });
+      return res.json({ available: true, path: caddyPath, routes });
+    } catch (err) {
+      return res.status(500).json({ error: err.message, available: false, routes: [] });
+    }
+  });
+
+  app.post('/api/local-dns/https-routes', auth.requireAdmin, async (req, res) => {
+    const caddyPath = process.env.CADDYFILE_PATH || '/etc/caddy/Caddyfile';
+    try {
+      if (!fs.existsSync(caddyPath)) return res.status(400).json({ error: 'Caddyfile not mounted' });
+      const raw = fs.readFileSync(caddyPath, 'utf8');
+      if (isWildcardCaddyfile(raw)) {
+        return res.status(409).json({ error: 'Wildcard Cloudflare Caddyfile detected — edit Caddyfile directly to preserve TLS DNS-01 and custom proxy blocks.' });
+      }
+      const next = normalizeProxyInput(req.body || {});
+      const routes = parseCaddyRoutes(raw);
+      if (routes.some((r) => r.domain === next.domain)) {
+        return res.status(409).json({ error: `HTTPS route for ${next.domain} already exists` });
+      }
+      routes.push(next);
+      fs.writeFileSync(caddyPath, formatCaddyfile(routes), 'utf8');
+      if (req.body?.createDns) {
+        const existingDns = db.listLocalDns().find((d) => String(d.domain || '').toLowerCase() === next.domain);
+        if (!existingDns) {
+          db.createLocalDns({ domain: next.domain, ip: next.bind });
+          dnsEngine.invalidateCache();
+        }
+      }
+      const reloaded = await restartCaddyContainer();
+      return res.status(201).json({ route: next, reloaded });
+    } catch (err) {
+      return res.status(400).json({ error: err.message });
+    }
+  });
+
+  app.put('/api/local-dns/https-routes/:domain', auth.requireAdmin, async (req, res) => {
+    const caddyPath = process.env.CADDYFILE_PATH || '/etc/caddy/Caddyfile';
+    try {
+      if (!fs.existsSync(caddyPath)) return res.status(400).json({ error: 'Caddyfile not mounted' });
+      const raw = fs.readFileSync(caddyPath, 'utf8');
+      if (isWildcardCaddyfile(raw)) {
+        return res.status(409).json({ error: 'Wildcard Cloudflare Caddyfile detected — edit Caddyfile directly to preserve TLS DNS-01 and custom proxy blocks.' });
+      }
+      const origDomain = String(req.params.domain || '').trim().toLowerCase();
+      const next = normalizeProxyInput({ ...(req.body || {}), domain: req.body?.domain || origDomain });
+      const routes = parseCaddyRoutes(raw);
+      const idx = routes.findIndex((r) => r.domain === origDomain);
+      if (idx === -1) return res.status(404).json({ error: 'HTTPS route not found' });
+      if (next.domain !== origDomain && routes.some((r) => r.domain === next.domain)) {
+        return res.status(409).json({ error: `HTTPS route for ${next.domain} already exists` });
+      }
+      routes[idx] = next;
+      fs.writeFileSync(caddyPath, formatCaddyfile(routes), 'utf8');
+      const reloaded = await restartCaddyContainer();
+      return res.json({ route: next, reloaded });
+    } catch (err) {
+      return res.status(400).json({ error: err.message });
+    }
+  });
+
+  app.delete('/api/local-dns/https-routes/:domain', auth.requireAdmin, async (req, res) => {
+    const caddyPath = process.env.CADDYFILE_PATH || '/etc/caddy/Caddyfile';
+    try {
+      if (!fs.existsSync(caddyPath)) return res.status(400).json({ error: 'Caddyfile not mounted' });
+      const raw = fs.readFileSync(caddyPath, 'utf8');
+      if (isWildcardCaddyfile(raw)) {
+        return res.status(409).json({ error: 'Wildcard Cloudflare Caddyfile detected — edit Caddyfile directly to preserve TLS DNS-01 and custom proxy blocks.' });
+      }
+      const targetDomain = String(req.params.domain || '').trim().toLowerCase();
+      const routes = parseCaddyRoutes(raw);
+      const filtered = routes.filter((r) => r.domain !== targetDomain);
+      if (filtered.length === routes.length) return res.status(404).json({ error: 'HTTPS route not found' });
+      fs.writeFileSync(caddyPath, formatCaddyfile(filtered), 'utf8');
+      const reloaded = await restartCaddyContainer();
+      return res.json({ ok: true, reloaded });
+    } catch (err) {
+      return res.status(400).json({ error: err.message });
+    }
   });
 
   app.post('/api/local-dns', auth.requireAdmin, (req, res) => {
@@ -1075,7 +1296,11 @@ function createApp() {
   });
 
   app.get('/api/settings', (req, res) => {
-    res.json({ settings: db.getSettings() });
+    const settings = structuredClone(db.getSettings());
+    if (req.user?.role !== 'admin' && settings.virustotal?.apiKey) {
+      settings.virustotal.apiKey = '••••••••';
+    }
+    res.json({ settings });
   });
 
   app.patch('/api/settings', auth.requireAdmin, async (req, res) => {
@@ -1150,7 +1375,7 @@ function createApp() {
     res.json({ ok: true, mode });
   });
 
-  app.get('/api/teleporter/export', (req, res) => {
+  app.get('/api/teleporter/export', auth.requireAdmin, (req, res) => {
     const archive = teleporter.exportTeleporter();
     const fname = `lquid8-teleporter-${new Date().toISOString().slice(0, 10)}.json`;
     res.setHeader('Content-Type', 'application/json');
@@ -1676,12 +1901,19 @@ function createApp() {
   });
 
   app.post('/api/auth/totp/disable', (req, res) => {
-    if (!req.user?.id || req.user.tokenId) {
-      return res.status(400).json({ error: '2FA requires a user session' });
+    try {
+      if (!req.user?.id || req.user.tokenId) {
+        return res.status(400).json({ error: '2FA requires a user session' });
+      }
+      auth.disableUserTotp(req.user.id, {
+        password: req.body?.password,
+        code: req.body?.code || req.body?.totpCode
+      });
+      audit(req, 'TOTP_DISABLED', req.user.username);
+      res.json({ ok: true, totp_enabled: false });
+    } catch (err) {
+      res.status(403).json({ error: err.message });
     }
-    auth.disableUserTotp(req.user.id);
-    audit(req, 'TOTP_DISABLED', req.user.username);
-    res.json({ ok: true, totp_enabled: false });
   });
 
   app.get('/api/audit', (req, res) => {
@@ -1690,7 +1922,7 @@ function createApp() {
 
   // ==================== Network Diagnostics Toolkit ====================
 
-  app.post('/api/toolkit/dig', async (req, res) => {
+  app.post('/api/toolkit/dig', auth.requireAdmin, async (req, res) => {
     try {
       res.json(await toolkitService.runDig(req.body || {}));
     } catch (err) {
@@ -1698,7 +1930,7 @@ function createApp() {
     }
   });
 
-  app.post('/api/toolkit/traceroute', async (req, res) => {
+  app.post('/api/toolkit/traceroute', auth.requireAdmin, async (req, res) => {
     try {
       res.json(await toolkitService.runTraceroute(req.body?.host));
     } catch (err) {
@@ -1706,7 +1938,7 @@ function createApp() {
     }
   });
 
-  app.post('/api/toolkit/ports', async (req, res) => {
+  app.post('/api/toolkit/ports', auth.requireAdmin, async (req, res) => {
     try {
       res.json(await toolkitService.runPortCheck(req.body || {}));
     } catch (err) {
@@ -1714,7 +1946,7 @@ function createApp() {
     }
   });
 
-  app.post('/api/toolkit/whois', async (req, res) => {
+  app.post('/api/toolkit/whois', auth.requireAdmin, async (req, res) => {
     try {
       res.json(await toolkitService.runWhois(req.body?.query));
     } catch (err) {
@@ -1722,7 +1954,7 @@ function createApp() {
     }
   });
 
-  app.post('/api/toolkit/subnet', (req, res) => {
+  app.post('/api/toolkit/subnet', auth.requireAdmin, (req, res) => {
     try {
       res.json(toolkitService.calcSubnet(req.body?.cidr));
     } catch (err) {
@@ -1872,6 +2104,99 @@ function createApp() {
     res.json({ ok: true });
   });
 
+  // ==================== Firewall (UFW) & Fail2Ban ====================
+
+  app.get('/api/firewall/overview', async (req, res) => {
+    try {
+      const [ufw, fail2ban] = await Promise.all([
+        ufwManager.getUfwStatus(),
+        ufwManager.getFail2BanStatus()
+      ]);
+      const logs = ufwManager.getUfwLogs({ limit: req.query.limit || 100 });
+      const snapshots = db.listUfwSnapshots();
+      res.json({ ufw, logs, fail2ban, snapshots });
+    } catch (err) {
+      res.status(500).json({ error: err.message });
+    }
+  });
+
+  app.post('/api/firewall/toggle', auth.requireAdmin, async (req, res) => {
+    try {
+      const status = await ufwManager.setUfwEnabled(Boolean(req.body?.enabled));
+      res.json(status);
+    } catch (err) {
+      res.status(400).json({ error: err.message });
+    }
+  });
+
+  app.post('/api/firewall/defaults', auth.requireAdmin, async (req, res) => {
+    try {
+      const status = await ufwManager.setDefaultPolicy(req.body || {});
+      res.json(status);
+    } catch (err) {
+      res.status(400).json({ error: err.message });
+    }
+  });
+
+  app.post('/api/firewall/rules', auth.requireAdmin, async (req, res) => {
+    try {
+      const status = await ufwManager.addUfwRule(req.body || {});
+      res.status(201).json(status);
+    } catch (err) {
+      res.status(400).json({ error: err.message });
+    }
+  });
+
+  app.delete('/api/firewall/rules/:num', auth.requireAdmin, async (req, res) => {
+    try {
+      const status = await ufwManager.deleteUfwRule(req.params.num);
+      res.json(status);
+    } catch (err) {
+      res.status(400).json({ error: err.message });
+    }
+  });
+
+  app.post('/api/firewall/test/confirm', auth.requireAdmin, (req, res) => {
+    res.json(ufwManager.confirmTestMode());
+  });
+
+  app.post('/api/firewall/test/rollback', auth.requireAdmin, async (req, res) => {
+    try {
+      res.json(await ufwManager.rollbackTestModeNow());
+    } catch (err) {
+      res.status(400).json({ error: err.message });
+    }
+  });
+
+  app.post('/api/firewall/snapshots', auth.requireAdmin, async (req, res) => {
+    try {
+      const snap = await ufwManager.captureSnapshotInternal(req.body?.name || `Snapshot ${new Date().toLocaleString()}`);
+      res.status(201).json(snap);
+    } catch (err) {
+      res.status(400).json({ error: err.message });
+    }
+  });
+
+  app.post('/api/firewall/snapshots/:id/restore', auth.requireAdmin, async (req, res) => {
+    try {
+      res.json(await ufwManager.restoreSnapshotInternal(req.params.id));
+    } catch (err) {
+      res.status(400).json({ error: err.message });
+    }
+  });
+
+  app.delete('/api/firewall/snapshots/:id', auth.requireAdmin, (req, res) => {
+    res.json({ ok: db.deleteUfwSnapshot(req.params.id) });
+  });
+
+  app.post('/api/firewall/fail2ban/unban', auth.requireAdmin, async (req, res) => {
+    try {
+      res.json(await ufwManager.unbanFail2BanIp(req.body?.jail, req.body?.ip));
+    } catch (err) {
+      res.status(400).json({ error: err.message });
+    }
+  });
+
   // ==================== VirusTotal Integration ====================
 
   app.get('/api/virustotal/status', (req, res) => {
@@ -1882,7 +2207,7 @@ function createApp() {
     res.json(virusTotal.setApiKey(req.body?.apiKey || ''));
   });
 
-  app.post('/api/virustotal/lookup', async (req, res) => {
+  app.post('/api/virustotal/lookup', auth.requireAdmin, async (req, res) => {
     try {
       const result = await virusTotal.lookupIndicator(req.body?.query || '');
       res.json(result);
@@ -1891,7 +2216,7 @@ function createApp() {
     }
   });
 
-  app.post('/api/virustotal/upload', express.raw({ type: '*/*', limit: '650mb' }), async (req, res) => {
+  app.post('/api/virustotal/upload', auth.requireAdmin, express.raw({ type: '*/*', limit: '32mb' }), async (req, res) => {
     try {
       const buf = Buffer.isBuffer(req.body) ? req.body : Buffer.alloc(0);
       if (buf.length === 0) {

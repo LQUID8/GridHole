@@ -393,6 +393,11 @@ test('LQUID8 Network Manager Full Test Suite', async (t) => {
 
   await t.test('6. Teleporter export & import roundtrip', () => {
     lanSnapshots.createSnapshot('Pre-Export Baseline');
+    db.createHttpMonitor({ name: 'Test Monitor', url: 'https://example.com', alert_days: 21, enabled: true });
+    db.createSnmpTarget({ name: 'Test Switch', host: '192.168.1.2', port: 161, community: 'public', version: '2c', enabled: true });
+    db.createDdnsConfig({ name: 'Test DDNS', provider: 'duckdns', hostname: 'test.duckdns.org', token_or_key: 'tok123', enabled: true });
+    db.upsertPortWatchTarget({ name: 'Test Host', host: '192.168.1.3', kind: 'lan', enabled: true });
+    db.setServiceBlock({ service_id: 'tiktok', group_id: 0, enabled: true });
     const archive = teleporter.exportTeleporter();
     assert.equal(archive.app, 'GridHole by LQUID8');
     assert.ok(archive.sections.groups.length >= 2);
@@ -402,6 +407,11 @@ test('LQUID8 Network Manager Full Test Suite', async (t) => {
     const summary = teleporter.importTeleporter(archive, { clearExisting: true });
     assert.ok(summary.domains >= 4);
     assert.ok(summary.lanDevices >= 1);
+    assert.ok(summary.httpMonitors >= 1);
+    assert.ok(summary.snmpTargets >= 1);
+    assert.ok(summary.ddnsConfigs >= 1);
+    assert.ok(summary.portWatchTargets >= 1);
+    assert.ok(summary.serviceBlocks >= 1);
     assert.ok(db.listSnapshots().length >= 1);
   });
 

@@ -106,6 +106,21 @@
             </thead>
             <tbody>
               ${filtered.length ? filtered.map((d) => {
+                const fmtDur = (ms) => {
+                  const s = Math.max(0, Math.floor(ms / 1000));
+                  const days = Math.floor(s / 86400);
+                  const hrs = Math.floor((s % 86400) / 3600);
+                  const mins = Math.floor((s % 3600) / 60);
+                  if (days > 0) return `${days}d ${hrs}h`;
+                  if (hrs > 0) return `${hrs}h ${mins}m`;
+                  return `${mins}m`;
+                };
+                const nowMs = Date.now();
+                const upMs = d.first_seen ? Math.max(0, nowMs - Number(d.first_seen)) : 0;
+                const downMs = d.last_seen ? Math.max(0, nowMs - Number(d.last_seen)) : 0;
+                const durHtml = d.online
+                  ? `<div class="small-text mono" style="color:#34d399;margin-top:4px;">Up ${fmtDur(upMs)}</div>`
+                  : `<div class="small-text mono muted" style="margin-top:4px;">Down ${fmtDur(downMs)}</div>`;
                 const statusBadge = d.online
                   ? `<span class="pill pill-green"><span class="dot dot-green"></span>Online</span>`
                   : `<span class="pill"><span class="dot dot-muted"></span>Offline</span>`;
@@ -114,12 +129,13 @@
                   : (d.unexpected ? `<div style="margin-top:4px;"><span class="pill pill-amber">Unexpected</span></div>` : '');
                 return `
                   <tr class="clickable" data-dev-row="${d.id}">
-                    <td>${statusBadge}${extraBadge}</td>
+                    <td>${statusBadge}${durHtml}${extraBadge}</td>
                     <td>
                       <div class="row-gap" style="gap:6px;">
                         <span class="pill pill-blue mono" style="padding:2px 6px;font-size:10.5px;">${LQ.esc(LQ.deviceBadgeIcon(d.type))}</span>
                         <strong>${LQ.esc(d.display_name)}</strong>
                         ${d.label ? `<span class="pill">${LQ.esc(d.label)}</span>` : ''}
+                        ${d.block_all_dns ? `<span class="pill pill-red" title="All DNS queries from this device are sinkholed to 0.0.0.0">DNS Blocked</span>` : ''}
                         ${d.bypass_pihole ? `<span class="pill pill-amber" title="Bypassing Pi-hole blocking">${d.custom_dns ? 'Bypass &rarr; ' + LQ.esc(d.custom_dns) : 'Pi-hole Bypass'}</span>` : (d.custom_dns ? `<span class="pill pill-blue" title="Custom upstream DNS">DNS: ${LQ.esc(d.custom_dns)}</span>` : '')}
                         ${d.web_ui ? `<a href="http://${LQ.esc(d.ip)}" target="_blank" rel="noopener noreferrer" class="pill pill-purple" onclick="event.stopPropagation()">WebUI</a>` : ''}
                         ${(d.risks && d.risks.length) ? `<span class="pill pill-red" title="${LQ.esc(d.risks.join('; '))}">${d.risks.length} Risk</span>` : ''}
@@ -347,6 +363,10 @@
                 <input type="checkbox" id="idv-bypass-ph" ${dev.bypass_pihole ? 'checked' : ''}>
                 Bypass Pi-hole Blocking for this device (forward directly to selected DNS)
               </label>
+              <label class="inline-check" style="margin-top:8px;color:#f87171;">
+                <input type="checkbox" id="idv-block-all-dns" ${dev.block_all_dns ? 'checked' : ''}>
+                Block All DNS for this device (sinkholes every lookup to 0.0.0.0 — cuts off internet via GridHole)
+              </label>
             </div>
 
             <div class="row-gap">
@@ -409,7 +429,8 @@
             notes: document.getElementById('idv-notes').value,
             expected: document.getElementById('idv-exp').checked,
             custom_dns: document.getElementById('idv-custom-dns').value.trim(),
-            bypass_pihole: document.getElementById('idv-bypass-ph').checked
+            bypass_pihole: document.getElementById('idv-bypass-ph').checked,
+            block_all_dns: document.getElementById('idv-block-all-dns').checked
           });
           LQ.toast('Device metadata & DNS saved', 'success');
           LQ.openDeviceInspector(deviceId, 'details');
@@ -666,5 +687,51 @@
     el.querySelectorAll('[data-del-wh]').forEach((b) => {
       b.onclick = async () => { await LQ.api('DELETE', `/api/webhooks/${b.dataset.delWh}`); v['settings-lan'](el); };
     });
+  };
+
+  LQ.openClientInspectorByIp = async function (clientIp) {
+    const drawerRoot = document.getElementById('drawer-root');
+    if (!drawerRoot || !clientIp) return;
+    drawerRoot.innerHTML = `
+      <div class="drawer-backdrop" id="insp-ip-bg">
+        <div class="drawer-panel">
+          <div class="drawer-header">
+            <div>
+              <strong>Client <span class="mono">${LQ.esc(clientIp)}</span></strong>
+              <div class="small-text muted">Live DNS Queries (not yet mapped in LAN Devices)</div>
+            </div>
+            <button class="btn btn-sm" id="insp-ip-close" type="button">Close</button>
+          </div>
+          <div class="drawer-body" id="insp-ip-body"><div class="muted">Loading recent queries...</div></div>
+        </div>
+      </div>`;
+    const close = () => { drawerRoot.innerHTML = ''; };
+    document.getElementById('insp-ip-close').onclick = close;
+    document.getElementById('insp-ip-bg').onclick = (e) => { if (e.target.id === 'insp-ip-bg') close(); };
+    try {
+      const data = await LQ.api('GET', `/api/queries?client=${encodeURIComponent(clientIp)}&limit=50`);
+      const rows = data.queries || [];
+      const body = document.getElementById('insp-ip-body');
+      if (!body) return;
+      body.innerHTML = rows.length ? `
+        <div class="table-wrap">
+          <table>
+            <thead><tr><th>Time</th><th>Type</th><th>Domain</th><th>Status</th><th>Reply</th></tr></thead>
+            <tbody>
+              ${rows.map((q) => `
+                <tr>
+                  <td class="mono small-text">${LQ.fmtTime(q.timestamp)}</td>
+                  <td class="mono small-text">${LQ.esc(q.type)}</td>
+                  <td class="mono small-text">${LQ.esc(q.domain)}</td>
+                  <td><span class="pill ${q.blocked ? 'pill-red' : 'pill-blue'}">${LQ.esc(q.status)}</span></td>
+                  <td class="mono small-text">${q.reply_time_ms != null ? `${Number(q.reply_time_ms).toFixed(1)} ms` : '-'}</td>
+                </tr>`).join('')}
+            </tbody>
+          </table>
+        </div>` : '<div class="muted">No queries recorded for this IP.</div>';
+    } catch (err) {
+      const body = document.getElementById('insp-ip-body');
+      if (body) body.innerHTML = `<div class="form-error">${LQ.esc(err.message)}</div>`;
+    }
   };
 })(window.LQ);

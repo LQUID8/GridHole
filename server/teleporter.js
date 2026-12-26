@@ -1,15 +1,21 @@
 'use strict';
 
+const fs = require('node:fs');
 const db = require('./db');
 
 function exportTeleporter() {
   const settings = db.getSettings();
   const snapshotsMeta = db.listSnapshots();
   const snapshots = snapshotsMeta.map((m) => db.getSnapshot(m.id)).filter(Boolean);
+  const caddyPath = process.env.CADDYFILE_PATH || '/etc/caddy/Caddyfile';
+  let caddyfile = null;
+  try {
+    if (fs.existsSync(caddyPath)) caddyfile = fs.readFileSync(caddyPath, 'utf8');
+  } catch { /* ignore */ }
 
   return {
     app: 'GridHole by LQUID8',
-    version: 1,
+    version: 2,
     exportedAt: new Date().toISOString(),
     sections: {
       groups: db.listGroups(),
@@ -24,7 +30,15 @@ function exportTeleporter() {
       lanGroups: db.listLanGroups(),
       lanLocations: db.listLanLocations(),
       lanSnapshots: snapshots,
-      webhooks: db.listWebhooks()
+      webhooks: db.listWebhooks(),
+      uptimeTargets: db.listUptimeTargets(),
+      httpMonitors: db.listHttpMonitors(),
+      snmpTargets: db.listSnmpTargets(),
+      ddnsConfigs: db.listDdnsConfigs(),
+      portWatchTargets: db.listPortWatchTargets(),
+      serviceBlocks: db.listServiceBlocks(),
+      schedules: db.listSchedules(),
+      caddyfile
     }
   };
 }
@@ -54,6 +68,14 @@ function importTeleporter(payload, options = {}) {
     lanLocations: 0,
     lanSnapshots: 0,
     webhooks: 0,
+    uptimeTargets: 0,
+    httpMonitors: 0,
+    snmpTargets: 0,
+    ddnsConfigs: 0,
+    portWatchTargets: 0,
+    serviceBlocks: 0,
+    schedules: 0,
+    caddyfileRestored: false,
     settingsApplied: false
   };
 
@@ -74,6 +96,13 @@ function importTeleporter(payload, options = {}) {
       if (want('lanLocations')) conn.exec('DELETE FROM lan_locations;');
       if (want('lanSnapshots')) conn.exec('DELETE FROM lan_snapshots;');
       if (want('webhooks')) conn.exec('DELETE FROM webhooks;');
+      if (want('uptimeTargets')) conn.exec('DELETE FROM uptime_targets;');
+      if (want('httpMonitors')) conn.exec('DELETE FROM http_monitors;');
+      if (want('snmpTargets')) conn.exec('DELETE FROM snmp_targets;');
+      if (want('ddnsConfigs')) conn.exec('DELETE FROM ddns_configs;');
+      if (want('portWatchTargets')) conn.exec('DELETE FROM port_watch_targets;');
+      if (want('serviceBlocks')) conn.exec('DELETE FROM service_blocks;');
+      if (want('schedules')) conn.exec('DELETE FROM dns_schedules;');
     }
 
     // 1. Groups
@@ -220,7 +249,10 @@ function importTeleporter(payload, options = {}) {
             notes: dev.notes || '',
             group: dev.group || '',
             location: dev.location || '',
-            expected: Boolean(dev.expected)
+            expected: Boolean(dev.expected),
+            custom_dns: dev.custom_dns || '',
+            bypass_pihole: Boolean(dev.bypass_pihole),
+            block_all_dns: Boolean(dev.block_all_dns)
           });
         }
         summary.lanDevices++;
@@ -247,7 +279,86 @@ function importTeleporter(payload, options = {}) {
       }
     }
 
-    // 12. Settings (preserve ui.setupCompleted so admin isn't locked into wizard)
+    // 12. Uptime, HTTP/SSL, SNMP, DDNS, Port Watch, Service Blocks, Schedules
+    if (want('uptimeTargets') && Array.isArray(sections.uptimeTargets)) {
+      const insertUt = conn.prepare(`
+        INSERT OR IGNORE INTO uptime_targets (name, host, kind, enabled, probe_type, port)
+        VALUES (?, ?, ?, ?, ?, ?)
+      `);
+      for (const u of sections.uptimeTargets) {
+        if (!u.host) continue;
+        insertUt.run(u.name || u.host, u.host, u.kind || 'lan', u.enabled !== false ? 1 : 0, u.probe_type || 'ping', u.port ?? null);
+        summary.uptimeTargets++;
+      }
+    }
+    if (want('httpMonitors') && Array.isArray(sections.httpMonitors)) {
+      const insertHm = conn.prepare(`
+        INSERT OR IGNORE INTO http_monitors (name, url, alert_days, enabled) VALUES (?, ?, ?, ?)
+      `);
+      for (const h of sections.httpMonitors) {
+        if (!h.url) continue;
+        insertHm.run(h.name || h.url, h.url, Math.max(1, Number(h.alert_days) || 14), h.enabled !== false ? 1 : 0);
+        summary.httpMonitors++;
+      }
+    }
+    if (want('snmpTargets') && Array.isArray(sections.snmpTargets)) {
+      const insertSnmp = conn.prepare(`
+        INSERT OR IGNORE INTO snmp_targets (name, host, community, port, version, enabled) VALUES (?, ?, ?, ?, ?, ?)
+      `);
+      for (const s of sections.snmpTargets) {
+        if (!s.host) continue;
+        insertSnmp.run(s.name || s.host, s.host, s.community || 'public', Number(s.port || 161), String(s.version || '2c'), s.enabled !== false ? 1 : 0);
+        summary.snmpTargets++;
+      }
+    }
+    if (want('ddnsConfigs') && Array.isArray(sections.ddnsConfigs)) {
+      const insertDdns = conn.prepare(`
+        INSERT OR IGNORE INTO ddns_configs (name, provider, hostname, token_or_key, zone_id, record_id, custom_url, enabled)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+      `);
+      for (const d of sections.ddnsConfigs) {
+        if (!d.hostname) continue;
+        insertDdns.run(
+          d.name || d.hostname,
+          d.provider || 'duckdns',
+          d.hostname,
+          d.token_or_key || d.token || '',
+          d.zone_id || '',
+          d.record_id || '',
+          d.custom_url || '',
+          d.enabled !== false ? 1 : 0
+        );
+        summary.ddnsConfigs++;
+      }
+    }
+    if (want('portWatchTargets') && Array.isArray(sections.portWatchTargets)) {
+      for (const p of sections.portWatchTargets) {
+        const host = p.host || p.ip;
+        if (!host) continue;
+        db.upsertPortWatchTarget({ ...p, host });
+        summary.portWatchTargets++;
+      }
+    }
+    if (want('serviceBlocks') && Array.isArray(sections.serviceBlocks)) {
+      for (const sb of sections.serviceBlocks) {
+        if (!sb.service_id) continue;
+        db.setServiceBlock({
+          service_id: sb.service_id,
+          group_id: groupIdMap.get(Number(sb.group_id || 0)) ?? 0,
+          enabled: sb.enabled !== undefined ? Boolean(sb.enabled) : Boolean(sb.blocked)
+        });
+        summary.serviceBlocks++;
+      }
+    }
+    if (want('schedules') && Array.isArray(sections.schedules)) {
+      for (const sc of sections.schedules) {
+        if (!sc.name) continue;
+        db.createSchedule({ ...sc, group_id: groupIdMap.get(Number(sc.group_id || 0)) ?? 0 });
+        summary.schedules++;
+      }
+    }
+
+    // 13. Settings (preserve ui.setupCompleted so admin isn't locked into wizard)
     if (want('settings') && sections.settings && typeof sections.settings === 'object') {
       const curSetup = db.getSettings().ui?.setupCompleted;
       const incoming = { ...sections.settings };
@@ -256,6 +367,15 @@ function importTeleporter(payload, options = {}) {
       summary.settingsApplied = true;
     }
   });
+
+  // Restore Caddyfile outside SQLite transaction if provided
+  if (want('caddyfile') && typeof sections.caddyfile === 'string' && sections.caddyfile.trim()) {
+    const caddyPath = process.env.CADDYFILE_PATH || '/etc/caddy/Caddyfile';
+    try {
+      fs.writeFileSync(caddyPath, sections.caddyfile, 'utf8');
+      summary.caddyfileRestored = true;
+    } catch { /* ignore if not mounted */ }
+  }
 
   return summary;
 }

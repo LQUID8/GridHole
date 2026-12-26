@@ -149,7 +149,12 @@ function buildOtpAuthUri(username, secret) {
 }
 
 function getClientIp(req) {
-  return String(req?.headers?.['x-forwarded-for'] || req?.socket?.remoteAddress || 'unknown').split(',')[0].trim();
+  const remote = String(req?.socket?.remoteAddress || '').trim();
+  const isLoopback = remote === '127.0.0.1' || remote === '::1' || remote === '::ffff:127.0.0.1';
+  if (isLoopback && req?.headers?.['x-forwarded-for']) {
+    return String(req.headers['x-forwarded-for']).split(',')[0].trim();
+  }
+  return remote || 'unknown';
 }
 
 function getJwtSecret() {
@@ -271,7 +276,18 @@ function enableUserTotp(userId, secret, code) {
   return true;
 }
 
-function disableUserTotp(userId) {
+function disableUserTotp(userId, verification = {}) {
+  const row = db.getDb().prepare(`SELECT * FROM users WHERE id = ?`).get(Number(userId));
+  if (!row) throw new Error('User not found.');
+  if (row.totp_enabled) {
+    const pw = verification.password ? String(verification.password) : '';
+    const code = verification.code ? String(verification.code) : '';
+    const pwOk = pw && bcrypt.compareSync(pw, row.password_hash);
+    const codeOk = code && row.totp_secret && verifyTotpCode(row.totp_secret, code);
+    if (!pwOk && !codeOk) {
+      throw new Error('Confirm your current password or 6-digit authenticator code to disable 2FA.');
+    }
+  }
   db.getDb().prepare(`UPDATE users SET totp_enabled = 0, totp_secret = '' WHERE id = ?`).run(Number(userId));
   return true;
 }
@@ -369,10 +385,17 @@ function authenticatePasswordOnly(password) {
 
 function authenticateRequest(req) {
   const resolveSessionUser = (payload) => {
-    const dbUser = db.getDb().prepare(`SELECT id, username, role FROM users WHERE id = ?`).get(Number(payload.sub));
-    const user = dbUser
-      ? { id: dbUser.id, username: dbUser.username, role: dbUser.role }
-      : { id: payload.sub, username: payload.username, role: payload.role };
+    if (payload && payload.sub === 0 && payload.cli === true) {
+      const cliUser = { id: 0, username: payload.username || 'lquid8-cli', role: 'admin', isCli: true };
+      if (recordRemoteClient(req, cliUser, 'session') === false) return null;
+      return cliUser;
+    }
+    const rawId = payload?.sub !== undefined ? payload.sub : payload?.id;
+    const userId = Number(rawId);
+    if (!Number.isInteger(userId) || userId <= 0) return null;
+    const dbUser = db.getDb().prepare(`SELECT id, username, role FROM users WHERE id = ?`).get(userId);
+    if (!dbUser) return null;
+    const user = { id: dbUser.id, username: dbUser.username, role: dbUser.role };
     if (recordRemoteClient(req, user, 'session') === false) return null;
     return user;
   };

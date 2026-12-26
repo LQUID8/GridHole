@@ -12,14 +12,17 @@ RUN apk add --no-cache \
     traceroute \
     whois \
     bind-tools \
+    ufw \
+    iptables \
+    fail2ban \
     tzdata \
     ca-certificates \
     curl
 
 WORKDIR /app
 
-COPY package.json ./
-RUN npm install --omit=dev && npm cache clean --force
+COPY package.json package-lock.json ./
+RUN npm ci --omit=dev && npm cache clean --force
 
 COPY server ./server
 COPY public ./public

@@ -31,6 +31,7 @@ services:
     init: true
     # Host networking enables LAN ARP/nmap discovery + direct port 53 DNS + optional DHCP
     network_mode: host
+    privileged: true
     cap_add:
       - NET_BIND_SERVICE
       - NET_RAW
@@ -50,10 +51,13 @@ services:
       - CONFIG_DIR=/config
       - DATA_DIR=/data
     volumes:
-      - lquid8_netmgr_config:/config
-      - lquid8_netmgr_data:/data
+      - /home/rahul/gridhole-ssd/config:/config
+      - /home/rahul/gridhole-ssd/data:/data
       - /var/run/docker.sock:/var/run/docker.sock:ro
       - /var/run/tailscale/tailscaled.sock:/var/run/tailscale/tailscaled.sock:ro
+      - /etc/ufw:/etc/ufw
+      - /var/log:/var/log:ro
+      - /mnt/filestore/docker-apps/caddy-proxy/Caddyfile:/etc/caddy/Caddyfile
 
 volumes:
   lquid8_netmgr_config:

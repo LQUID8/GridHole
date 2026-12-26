@@ -429,7 +429,7 @@ function initDb(opts = {}) {
     CREATE TABLE IF NOT EXISTS uptime_targets (
       id INTEGER PRIMARY KEY AUTOINCREMENT,
       name TEXT NOT NULL,
-      host TEXT NOT NULL UNIQUE,
+      host TEXT NOT NULL,
       kind TEXT NOT NULL DEFAULT 'lan',
       enabled INTEGER NOT NULL DEFAULT 1,
       last_alive INTEGER,
@@ -590,6 +590,15 @@ function initDb(opts = {}) {
       last_checked INTEGER,
       enabled INTEGER NOT NULL DEFAULT 1
     );
+
+    CREATE TABLE IF NOT EXISTS ufw_snapshots (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      name TEXT NOT NULL,
+      created_at INTEGER NOT NULL,
+      rules_v4 TEXT NOT NULL DEFAULT '',
+      rules_v6 TEXT NOT NULL DEFAULT '',
+      summary_json TEXT NOT NULL DEFAULT '[]'
+    );
   `);
 
   // Safe schema migration for mdns_services_json and TOTP 2FA columns
@@ -605,6 +614,9 @@ function initDb(opts = {}) {
     db.exec(`ALTER TABLE lan_devices ADD COLUMN bypass_pihole INTEGER NOT NULL DEFAULT 0;`);
   } catch { /* exists */ }
   try {
+    db.exec(`ALTER TABLE lan_devices ADD COLUMN block_all_dns INTEGER NOT NULL DEFAULT 0;`);
+  } catch { /* exists */ }
+  try {
     db.exec(`ALTER TABLE users ADD COLUMN totp_enabled INTEGER NOT NULL DEFAULT 0;`);
   } catch { /* exists */ }
   try {
@@ -616,6 +628,36 @@ function initDb(opts = {}) {
   try {
     db.exec(`ALTER TABLE uptime_targets ADD COLUMN port INTEGER DEFAULT NULL;`);
   } catch { /* exists */ }
+
+  try {
+    const utSql = db.prepare(`SELECT sql FROM sqlite_master WHERE type='table' AND name='uptime_targets'`).get()?.sql || '';
+    if (/host\s+TEXT\s+NOT\s+NULL\s+UNIQUE/i.test(utSql)) {
+      db.exec(`PRAGMA foreign_keys = OFF;`);
+      db.exec(`
+        BEGIN TRANSACTION;
+        CREATE TABLE uptime_targets_new (
+          id INTEGER PRIMARY KEY AUTOINCREMENT,
+          name TEXT NOT NULL,
+          host TEXT NOT NULL,
+          kind TEXT NOT NULL DEFAULT 'lan',
+          enabled INTEGER NOT NULL DEFAULT 1,
+          last_alive INTEGER,
+          last_rtt_ms REAL,
+          last_loss REAL,
+          last_checked INTEGER,
+          probe_type TEXT NOT NULL DEFAULT 'ping',
+          port INTEGER DEFAULT NULL
+        );
+        INSERT INTO uptime_targets_new (id, name, host, kind, enabled, last_alive, last_rtt_ms, last_loss, last_checked, probe_type, port)
+        SELECT id, name, host, kind, enabled, last_alive, last_rtt_ms, last_loss, last_checked, probe_type, port FROM uptime_targets;
+        DROP TABLE uptime_targets;
+        ALTER TABLE uptime_targets_new RENAME TO uptime_targets;
+        COMMIT;
+      `);
+      db.exec(`PRAGMA foreign_keys = ON;`);
+    }
+    db.exec(`CREATE UNIQUE INDEX IF NOT EXISTS idx_uptime_targets_host_probe_port ON uptime_targets(host, probe_type, COALESCE(port, 0));`);
+  } catch { /* ignore */ }
 
   // Seed protected Default group id=0
   db.prepare(`INSERT OR IGNORE INTO "group" (id, enabled, name, description) VALUES (0, 1, 'Default', 'The default group')`).run();
@@ -1044,14 +1086,24 @@ function updateLocalDns(id, patch = {}) {
   const existing = db.prepare(`SELECT * FROM local_dns WHERE id = ?`).get(Number(id));
   if (!existing) return null;
   const domain = patch.domain !== undefined ? String(patch.domain).trim().toLowerCase().replace(/\.+$/, '') : existing.domain;
-  const ip = patch.ip !== undefined ? String(patch.ip).trim() : existing.ip;
+  const parsed = patch.ip !== undefined ? extractIpAndPort(patch.ip) : { ip: existing.ip, port: null };
+  const ip = parsed.ip;
+  const finalPort = patch.port !== undefined
+    ? (patch.port ? Number(patch.port) : null)
+    : (parsed.port !== null ? parsed.port : extractPortFromComment(existing.comment));
   const recordType = patch.record_type || (ip.includes(':') ? 'AAAA' : 'A');
   const enabled = patch.enabled !== undefined ? Boolean(patch.enabled) : Boolean(existing.enabled);
-  const comment = patch.comment !== undefined ? String(patch.comment) : existing.comment;
+  let comment = patch.comment !== undefined ? String(patch.comment).trim() : String(existing.comment || '').trim();
+  if (patch.port !== undefined || parsed.port !== null) {
+    comment = comment.replace(/\s*\bport:\d+\b/g, '').trim();
+    if (finalPort) {
+      comment = comment ? `${comment} port:${finalPort}` : `port:${finalPort}`;
+    }
+  }
   db.prepare(`UPDATE local_dns SET domain = ?, ip = ?, record_type = ?, enabled = ?, comment = ? WHERE id = ?`)
     .run(domain, ip, recordType, boolInt(enabled), comment, Number(id));
   const row = db.prepare(`SELECT * FROM local_dns WHERE id = ?`).get(Number(id));
-  return { ...row, enabled: Boolean(row.enabled) };
+  return { ...row, port: extractPortFromComment(row.comment), enabled: Boolean(row.enabled) };
 }
 
 function deleteLocalDns(id) {
@@ -1244,7 +1296,6 @@ function getQueries({ search = '', client = '', status = '', type = '', from = n
   }
 
   const whereSql = where.length ? `WHERE ${where.join(' AND ')}` : '';
-  const totalRow = db.prepare(`SELECT COUNT(*) AS cnt FROM query_log q ${whereSql}`).get(...params);
   const safeLimit = Math.min(Math.max(Number(limit) || 100, 1), 1000);
   const safeOffset = Math.max(Number(offset) || 0, 0);
 
@@ -1264,6 +1315,12 @@ function getQueries({ search = '', client = '', status = '', type = '', from = n
     LIMIT ? OFFSET ?
   `).all(...params, safeLimit, safeOffset);
 
+  const totalRow = search
+    ? { cnt: safeOffset + rows.length + (rows.length === safeLimit ? 1 : 0) }
+    : (where.length
+      ? db.prepare(`SELECT COUNT(*) AS cnt FROM query_log q ${whereSql}`).get(...params)
+      : db.prepare(`SELECT COALESCE((SELECT id FROM query_log ORDER BY id DESC LIMIT 1) - (SELECT id FROM query_log ORDER BY id ASC LIMIT 1) + 1, 0) AS cnt`).get());
+
   return {
     total: Number(totalRow?.cnt || 0),
     queries: rows.map((r) => ({ ...r, blocked: isBlockedStatus(r.status) }))
@@ -1279,13 +1336,13 @@ function pruneOldQueries(maxDbDays) {
   if (!Number.isFinite(days) || days <= 0) return 0;
   const cutoff = Date.now() - days * 86400 * 1000;
   const db = getDb();
-  const stmt = db.prepare(`DELETE FROM query_log WHERE id IN (SELECT id FROM query_log WHERE timestamp < ? LIMIT 10000)`);
+  const stmt = db.prepare(`DELETE FROM query_log WHERE id IN (SELECT id FROM query_log WHERE timestamp < ? LIMIT 2500)`);
   let total = 0;
-  for (let i = 0; i < 20; i++) {
+  for (let i = 0; i < 4; i++) {
     const res = stmt.run(cutoff);
     const changed = Number(res.changes || 0);
     total += changed;
-    if (changed < 10000) break;
+    if (changed < 2500) break;
   }
   return total;
 }
@@ -1591,6 +1648,7 @@ function parseDeviceRow(r) {
     expected: Boolean(r.expected),
     custom_dns: r.custom_dns || '',
     bypass_pihole: Boolean(r.bypass_pihole),
+    block_all_dns: Boolean(r.block_all_dns),
     first_seen: r.first_seen,
     last_seen: r.last_seen,
     response_time: r.response_time,
@@ -1676,6 +1734,7 @@ function upsertLanDevice(info) {
   let nextCustomType = existing.custom_type;
   let nextCustomDns = existing.custom_dns || '';
   let nextBypassPihole = existing.bypass_pihole;
+  let nextBlockAllDns = existing.block_all_dns;
   let mergedType = existing.type;
 
   if (ip !== existing.ip && !ip.includes(':')) {
@@ -1699,6 +1758,7 @@ function upsertLanDevice(info) {
       }
       if (!nextCustomDns && col.custom_dns) nextCustomDns = col.custom_dns;
       if (!nextBypassPihole && col.bypass_pihole) nextBypassPihole = true;
+      if (!nextBlockAllDns && col.block_all_dns) nextBlockAllDns = true;
       db.prepare(`DELETE FROM lan_devices WHERE id = ?`).run(col.id);
     }
     nextIp = ip;
@@ -1717,7 +1777,7 @@ function upsertLanDevice(info) {
   db.prepare(`
     UPDATE lan_devices SET
       ip = ?, ipv6 = ?, mac = ?, hostname = ?, custom_hostname = ?, vendor = ?, type = ?, custom_type = ?,
-      label = ?, notes = ?, lan_group = ?, location = ?, expected = ?, custom_dns = ?, bypass_pihole = ?,
+      label = ?, notes = ?, lan_group = ?, location = ?, expected = ?, custom_dns = ?, bypass_pihole = ?, block_all_dns = ?,
       web_ui = ?, risks_json = ?, open_ports_json = ?, last_seen = ?,
       response_time = ?, address_history_json = ?, source = ?
     WHERE id = ?
@@ -1737,6 +1797,7 @@ function upsertLanDevice(info) {
     boolInt(nextExpected),
     nextCustomDns,
     boolInt(nextBypassPihole),
+    boolInt(nextBlockAllDns),
     boolInt(nextWebUi),
     JSON.stringify(nextRisks),
     JSON.stringify(nextPorts),
@@ -1771,6 +1832,7 @@ function updateLanDevice(id, patch = {}) {
   const nextExpected = patch.expected !== undefined ? Boolean(patch.expected) : existing.expected;
   const nextCustomDns = patch.custom_dns !== undefined ? String(patch.custom_dns).trim() : existing.custom_dns;
   const nextBypassPihole = patch.bypass_pihole !== undefined ? Boolean(patch.bypass_pihole) : existing.bypass_pihole;
+  const nextBlockAllDns = patch.block_all_dns !== undefined ? Boolean(patch.block_all_dns) : existing.block_all_dns;
 
   if (nextCustomDns) {
     const servers = nextCustomDns.split(/[,\s]+/).filter(Boolean);
@@ -1784,7 +1846,7 @@ function updateLanDevice(id, patch = {}) {
   getDb().prepare(`
     UPDATE lan_devices SET
       custom_hostname = ?, type = ?, custom_type = ?, label = ?, notes = ?,
-      lan_group = ?, location = ?, expected = ?, custom_dns = ?, bypass_pihole = ?
+      lan_group = ?, location = ?, expected = ?, custom_dns = ?, bypass_pihole = ?, block_all_dns = ?
     WHERE id = ?
   `).run(
     nextCustomHostname,
@@ -1797,6 +1859,7 @@ function updateLanDevice(id, patch = {}) {
     boolInt(nextExpected),
     nextCustomDns,
     boolInt(nextBypassPihole),
+    boolInt(nextBlockAllDns),
     Number(id)
   );
   return getLanDeviceById(id);
@@ -1892,7 +1955,6 @@ function getDeviceQueries(ips, { status = 'all', search = '', limit = 100, offse
   }
 
   const whereSql = `WHERE ${where.join(' AND ')}`;
-  const totalRow = db.prepare(`SELECT COUNT(*) AS cnt FROM query_log q ${whereSql}`).get(...params);
   const safeLimit = Math.min(Math.max(Number(limit) || 100, 1), 500);
   const safeOffset = Math.max(Number(offset) || 0, 0);
 
@@ -1904,6 +1966,10 @@ function getDeviceQueries(ips, { status = 'all', search = '', limit = 100, offse
     ORDER BY q.timestamp DESC, q.id DESC
     LIMIT ? OFFSET ?
   `).all(...params, safeLimit, safeOffset);
+
+  const totalRow = search
+    ? { cnt: safeOffset + rows.length + (rows.length === safeLimit ? 1 : 0) }
+    : db.prepare(`SELECT COUNT(*) AS cnt FROM query_log q ${whereSql}`).get(...params);
 
   return {
     total: Number(totalRow?.cnt || 0),
@@ -2846,6 +2912,30 @@ function deletePortWatchTarget(id) {
   return res.changes > 0;
 }
 
+function listUfwSnapshots() {
+  return getDb().prepare(`SELECT id, name, created_at, summary_json FROM ufw_snapshots ORDER BY created_at DESC LIMIT 30`).all().map((r) => ({
+    id: r.id,
+    name: r.name,
+    created_at: r.created_at,
+    summary: parseJsonArr(r.summary_json)
+  }));
+}
+
+function getUfwSnapshotById(id) {
+  return getDb().prepare(`SELECT * FROM ufw_snapshots WHERE id = ?`).get(Number(id)) || null;
+}
+
+function createUfwSnapshot({ name, rules_v4, rules_v6, summary }) {
+  const res = getDb().prepare(`INSERT INTO ufw_snapshots (name, created_at, rules_v4, rules_v6, summary_json) VALUES (?, ?, ?, ?, ?)`)
+    .run(String(name || 'Manual Snapshot'), Date.now(), String(rules_v4 || ''), String(rules_v6 || ''), JSON.stringify(summary || []));
+  return getUfwSnapshotById(Number(res.lastInsertRowid));
+}
+
+function deleteUfwSnapshot(id) {
+  const res = getDb().prepare(`DELETE FROM ufw_snapshots WHERE id = ?`).run(Number(id));
+  return res.changes > 0;
+}
+
 module.exports = {
   DEFAULT_SETTINGS,
   BLOCKED_STATUSES,
@@ -2994,5 +3084,9 @@ module.exports = {
   listPortWatchTargets,
   upsertPortWatchTarget,
   updatePortWatchScan,
-  deletePortWatchTarget
+  deletePortWatchTarget,
+  listUfwSnapshots,
+  getUfwSnapshotById,
+  createUfwSnapshot,
+  deleteUfwSnapshot
 };

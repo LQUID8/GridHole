@@ -16,6 +16,7 @@
 
   const DASH_WIDGET_CATALOG = [
     { id: 'kpi_summary', title: 'KPI Summary Cards', desc: 'Queries, Blocked, % Blocked, Blocklists, LAN Devices & Alerts', defaultOn: true },
+    { id: 'topology_minimap', title: 'Animated Network Topology Mini-Map', desc: 'Live LAN-to-DNS-to-Upstream traffic flow & node health', defaultOn: true },
     { id: 'overtime_chart', title: 'DNS Queries Over Time (24h)', desc: '10-minute interval bar chart of permitted, cached & blocked queries', defaultOn: true },
     { id: 'types_upstreams', title: 'Query Types & Upstreams', desc: 'Breakdown of DNS record types and upstream resolvers', defaultOn: true },
     { id: 'top_lists', title: 'Top Permitted, Blocked & Clients', desc: 'Top queried domains with 1-click Block/Allow and top LAN clients', defaultOn: true },
@@ -79,13 +80,14 @@
 
     const fetchAll = async () => {
       const active = enabledSet();
-      const [summary, overtime, top, types, upstreams, uptime, speedtest, httpMon, snmp, threats, dockerMon, dnsBench, hostMon, tailscaleMon] = await Promise.all([
+      const needTopo = active.has('topology_minimap');
+      const [summary, overtime, top, types, upstreams, uptime, speedtest, httpMon, snmp, threats, dockerMon, dnsBench, hostMon, tailscaleMon, lanDevices] = await Promise.all([
         LQ.api('GET', '/api/stats/summary?hours=24'),
         active.has('overtime_chart') ? LQ.api('GET', '/api/stats/overtime?hours=24&bucket=10') : Promise.resolve(null),
         active.has('top_lists') ? LQ.api('GET', '/api/stats/top?hours=24&limit=10') : Promise.resolve(null),
         active.has('types_upstreams') ? LQ.api('GET', '/api/stats/types?hours=24') : Promise.resolve(null),
-        active.has('types_upstreams') ? LQ.api('GET', '/api/stats/upstreams?hours=24') : Promise.resolve(null),
-        active.has('uptime_monitor') ? LQ.api('GET', '/api/uptime?hours=24').catch(() => null) : Promise.resolve(null),
+        (active.has('types_upstreams') || needTopo) ? LQ.api('GET', '/api/stats/upstreams?hours=24') : Promise.resolve(null),
+        (active.has('uptime_monitor') || needTopo) ? LQ.api('GET', '/api/uptime?hours=24').catch(() => null) : Promise.resolve(null),
         active.has('speedtest_graph') ? LQ.api('GET', '/api/speedtest').catch(() => null) : Promise.resolve(null),
         active.has('ssl_monitor') ? LQ.api('GET', '/api/monitors/http').catch(() => null) : Promise.resolve(null),
         active.has('snmp_monitor') ? LQ.api('GET', '/api/snmp').catch(() => null) : Promise.resolve(null),
@@ -93,9 +95,10 @@
         active.has('docker_health') ? LQ.api('GET', '/api/monitor/docker?stats=true').catch(() => null) : Promise.resolve(null),
         active.has('dns_benchmark') ? LQ.api('GET', '/api/monitor/dns-benchmark').catch(() => null) : Promise.resolve(null),
         active.has('host_live_graphs') ? LQ.api('GET', '/api/monitor/host').catch(() => null) : Promise.resolve(null),
-        active.has('tailscale_mesh') ? LQ.api('GET', '/api/lan/tailscale').catch(() => null) : Promise.resolve(null)
+        active.has('tailscale_mesh') ? LQ.api('GET', '/api/lan/tailscale').catch(() => null) : Promise.resolve(null),
+        needTopo ? LQ.api('GET', '/api/lan/devices').catch(() => null) : Promise.resolve(null)
       ]);
-      return { summary, overtime, top, types, upstreams, uptime, speedtest, httpMon, snmp, threats, dockerMon, dnsBench, hostMon, tailscaleMon };
+      return { summary, overtime, top, types, upstreams, uptime, speedtest, httpMon, snmp, threats, dockerMon, dnsBench, hostMon, tailscaleMon, lanDevices };
     };
 
     const initial = await fetchAll();
@@ -116,35 +119,113 @@
           case 'kpi_summary':
             return widgetShell(w.id, `
               <div class="kpi-grid">
-                <div class="kpi-card">
+                <div class="kpi-card" style="--kpi-accent:#06b6d4;">
                   <div class="kpi-label">Total Queries (24h)</div>
-                  <div class="kpi-value" id="kpi-total-val" style="color:var(--primary);">0</div>
+                  <div class="kpi-value" id="kpi-total-val" style="color:#22d3ee;">0</div>
                   <div class="kpi-foot" id="kpi-total-foot">0 active clients</div>
+                  <div class="kpi-spark" id="kpi-spark-total"></div>
                 </div>
-                <div class="kpi-card">
+                <div class="kpi-card" style="--kpi-accent:#ef4444;">
                   <div class="kpi-label">Queries Blocked (24h)</div>
-                  <div class="kpi-value" id="kpi-blk-val" style="color:var(--danger);">0</div>
+                  <div class="kpi-value" id="kpi-blk-val" style="color:#f87171;">0</div>
                   <div class="kpi-foot" id="kpi-blk-foot">0 unique domains</div>
+                  <div class="kpi-spark" id="kpi-spark-blk"></div>
                 </div>
-                <div class="kpi-card">
+                <div class="kpi-card" style="--kpi-accent:#f59e0b;">
                   <div class="kpi-label">Percent Blocked</div>
-                  <div class="kpi-value" id="kpi-pct-val" style="color:var(--warning);">0%</div>
+                  <div class="kpi-value" id="kpi-pct-val" style="color:#fbbf24;">0%</div>
                   <div class="kpi-foot" id="kpi-pct-foot">Blocking Active</div>
+                  <div class="kpi-spark" id="kpi-spark-pct"></div>
                 </div>
-                <div class="kpi-card">
+                <div class="kpi-card" style="--kpi-accent:#10b981;">
                   <div class="kpi-label">Domains on Blocklists</div>
-                  <div class="kpi-value" id="kpi-dom-val" style="color:var(--accent);">0</div>
+                  <div class="kpi-value" id="kpi-dom-val" style="color:#34d399;">0</div>
                   <div class="kpi-foot" id="kpi-dom-foot">0 lists</div>
                 </div>
-                <div class="kpi-card" style="cursor:pointer;" id="kpi-lan-card">
+                <div class="kpi-card" style="cursor:pointer;--kpi-accent:#38bdf8;" id="kpi-lan-card">
                   <div class="kpi-label">LAN Devices Online</div>
                   <div class="kpi-value" id="kpi-lan-val" style="color:#38bdf8;">0</div>
                   <div class="kpi-foot" id="kpi-lan-foot">0 expected</div>
                 </div>
-                <div class="kpi-card" style="cursor:pointer;" id="kpi-alert-card">
+                <div class="kpi-card" style="cursor:pointer;--kpi-accent:#8b5cf6;" id="kpi-alert-card">
                   <div class="kpi-label">Network Alerts</div>
-                  <div class="kpi-value" id="kpi-alert-val" style="color:var(--accent);">0</div>
+                  <div class="kpi-value" id="kpi-alert-val" style="color:#a78bfa;">0</div>
                   <div class="kpi-foot" id="kpi-alert-foot">0 unexpected</div>
+                </div>
+              </div>`);
+          case 'topology_minimap':
+            return widgetShell(w.id, `
+              <div class="card">
+                <div class="card-header">
+                  <h3 class="card-title">Network Topology Mini-Map</h3>
+                  <div class="dash-widget-tools small-text">
+                    <span class="pill pill-blue">Permitted</span>
+                    <span class="pill pill-green">Cached / Local</span>
+                    <span class="pill pill-red">Blocked</span>
+                    <button class="btn btn-xs" id="dash-topo-anim-btn" type="button">Pause Flow</button>
+                    <button class="btn btn-xs" id="dash-topo-expand-btn" type="button">Expand</button>
+                    ${removeBtnHtml(w.id)}
+                  </div>
+                </div>
+                <div class="topo-minimap-wrap" id="dash-topo-wrap">
+                  <svg class="topo-svg" viewBox="0 0 820 230" preserveAspectRatio="xMidYMid meet" role="img" aria-label="Network Topology Mini-Map">
+                    <defs>
+                      <rect id="topo-lan-bg" x="14" y="12" width="445" height="206" rx="14" />
+                    </defs>
+                    <rect x="14" y="12" width="445" height="206" rx="14" fill="rgba(6,182,212,0.03)" stroke="rgba(255,255,255,0.07)" stroke-dasharray="5 5" />
+                    <text x="28" y="30" class="topo-node-ip" style="fill:#64748b;font-size:10px;letter-spacing:0.06em;">LOCAL LAN GROUP &bull; 192.168.68.0/22</text>
+
+                    <!-- Traffic Flow Paths -->
+                    <path id="topo-line-lan-pihole-perm" class="topo-flow-line topo-flow-cyan" d="M 206 105 C 280 105, 315 112, 390 112" />
+                    <path id="topo-line-lan-pihole-cache" class="topo-flow-line topo-flow-emerald" d="M 206 118 C 280 118, 315 123, 390 123" />
+                    <path id="topo-line-lan-pihole-blk" class="topo-flow-line topo-flow-crimson" d="M 206 131 C 280 131, 315 134, 390 134" />
+
+                    <path id="topo-line-srv-pihole" class="topo-flow-line topo-flow-emerald" d="M 206 178 C 265 178, 275 138, 390 130" />
+                    <path id="topo-line-nas-lan" class="topo-flow-line topo-flow-cyan" d="M 206 60 C 260 60, 285 95, 390 106" />
+
+                    <path id="topo-line-pihole-up" class="topo-flow-line topo-flow-cyan" d="M 578 118 L 642 118" />
+
+                    <!-- Node: QNAP NAS -->
+                    <g class="topo-node-group" data-topo-node="nas" transform="translate(30, 38)">
+                      <rect class="topo-node-box" width="176" height="44" rx="10" />
+                      <circle id="topo-dot-nas" class="topo-dot-muted" cx="16" cy="22" r="5" />
+                      <text x="30" y="20" class="topo-node-title">QNAP NAS</text>
+                      <text x="30" y="34" class="topo-node-ip">192.168.68.65</text>
+                    </g>
+
+                    <!-- Node: LAN Clients -->
+                    <g class="topo-node-group" data-topo-node="lan" transform="translate(30, 94)">
+                      <rect class="topo-node-box" width="176" height="50" rx="10" />
+                      <circle id="topo-dot-lan" class="topo-dot-green" cx="16" cy="25" r="5" />
+                      <text x="30" y="22" class="topo-node-title">LAN Clients</text>
+                      <text x="30" y="38" class="topo-node-meta" id="topo-lan-count">-- / -- online</text>
+                    </g>
+
+                    <!-- Node: lquid-server -->
+                    <g class="topo-node-group" data-topo-node="server" transform="translate(30, 156)">
+                      <rect class="topo-node-box" width="176" height="44" rx="10" />
+                      <circle id="topo-dot-server" class="topo-dot-green" cx="16" cy="22" r="5" />
+                      <text x="30" y="20" class="topo-node-title">lquid-server</text>
+                      <text x="30" y="34" class="topo-node-ip">192.168.68.100</text>
+                    </g>
+
+                    <!-- Node: Pi-hole DNS -->
+                    <g class="topo-node-group" data-topo-node="pihole" transform="translate(390, 92)">
+                      <rect class="topo-node-box" width="188" height="54" rx="12" />
+                      <circle id="topo-dot-pihole" class="topo-dot-muted" cx="16" cy="27" r="5.5" />
+                      <text x="30" y="23" class="topo-node-title">Pi-hole DNS</text>
+                      <text x="30" y="39" class="topo-node-ip">192.168.68.200</text>
+                    </g>
+
+                    <!-- Node: Upstream DNS -->
+                    <g class="topo-node-group" data-topo-node="upstream" transform="translate(642, 92)">
+                      <rect class="topo-node-box" width="164" height="54" rx="12" />
+                      <circle id="topo-dot-upstream" class="topo-dot-muted" cx="16" cy="27" r="5.5" />
+                      <text x="30" y="23" class="topo-node-title">Upstream DNS</text>
+                      <text x="30" y="39" class="topo-node-ip">1.1.1.1</text>
+                    </g>
+                  </svg>
+                  <div class="topo-popover hidden" id="dash-topo-popover"></div>
                 </div>
               </div>`);
           case 'overtime_chart':
@@ -153,9 +234,10 @@
                 <div class="card-header">
                   <h3 class="card-title">Total Queries Over Last 24 Hours (10-min intervals)</h3>
                   <div class="dash-widget-tools small-text">
-                    <span class="pill pill-blue">Permitted</span>
-                    <span class="pill pill-green">Cached</span>
-                    <span class="pill pill-red">Blocked</span>
+                    <span class="pill pill-blue chart-legend-pill" data-ot-ds="permitted">Permitted</span>
+                    <span class="pill pill-green chart-legend-pill" data-ot-ds="cached">Cached</span>
+                    <span class="pill pill-red chart-legend-pill" data-ot-ds="blocked">Blocked</span>
+                    <button class="btn btn-xs" id="dash-ot-mode-btn" type="button">Area View</button>
                     ${removeBtnHtml(w.id)}
                   </div>
                 </div>
@@ -432,7 +514,133 @@
       }
 
       const otCanvas = document.getElementById('chart-overtime');
-      if (otCanvas && d.overtime) LQ.drawOvertimeChart(otCanvas, d.overtime.buckets);
+      if (otCanvas && d.overtime) {
+        window.__lqOtBuckets = d.overtime.buckets;
+        const otMode = window.__lqOtMode || 'bar';
+        const otVis = window.__lqOtVis || { permitted: true, cached: true, blocked: true };
+        LQ.drawOvertimeChart(otCanvas, d.overtime.buckets, { mode: otMode, visible: otVis });
+      }
+      if (d.overtime?.buckets?.length) {
+        const b = d.overtime.buckets.slice(-24);
+        const mkSpark = (vals, stroke) => {
+          const max = Math.max(1, ...vals);
+          const pts = vals.map((v, i) => `${((i / Math.max(1, vals.length - 1)) * 100).toFixed(1)},${(22 - (v / max) * 18).toFixed(1)}`).join(' ');
+          return `<svg viewBox="0 0 100 24" preserveAspectRatio="none"><polyline fill="none" stroke="${stroke}" stroke-width="1.6" points="${pts}" /></svg>`;
+        };
+        const stEl = document.getElementById('kpi-spark-total');
+        const sbEl = document.getElementById('kpi-spark-blk');
+        const spEl = document.getElementById('kpi-spark-pct');
+        if (stEl) stEl.innerHTML = mkSpark(b.map((x) => Number(x.total || 0)), '#06b6d4');
+        if (sbEl) sbEl.innerHTML = mkSpark(b.map((x) => Number(x.blocked || 0)), '#ef4444');
+        if (spEl) spEl.innerHTML = mkSpark(b.map((x) => (x.total ? (Number(x.blocked || 0) / Number(x.total)) * 100 : 0)), '#f59e0b');
+      }
+
+      const topoWrap = document.getElementById('dash-topo-wrap');
+      if (topoWrap) {
+        const lanList = d.lanDevices?.devices || d.lanDevices || [];
+        const findDev = (ip) => (Array.isArray(lanList) ? lanList.find((x) => x.ip === ip) : null);
+        const uptimeTargets = d.uptime?.targets || [];
+        const findUptime = (host) => uptimeTargets.find((t) => String(t.host || '').includes(host));
+        const upRows = d.upstreams?.upstreams || [];
+        const cfUp = upRows.find((u) => String(u.destination || '').includes('1.1.1.1'));
+
+        const devServer = findDev('192.168.68.100');
+        const devNas = findDev('192.168.68.65');
+        const devPihole = findDev('192.168.68.200');
+        const utNas = findUptime('192.168.68.65');
+        const utPihole = findUptime('192.168.68.200');
+        const utCf = findUptime('1.1.1.1');
+
+        const dotClass = (state) => {
+          if (state === 'online') return 'topo-dot-green';
+          if (state === 'paused') return 'topo-dot-amber';
+          if (state === 'offline') return 'topo-dot-red';
+          return 'topo-dot-muted';
+        };
+        const setDot = (id, state) => {
+          const dot = document.getElementById(id);
+          if (dot) dot.setAttribute('class', dotClass(state));
+        };
+
+        const onlineLan = Number(s.lan?.online_devices || 0);
+        const totalLan = Number(s.lan?.total_devices || 0);
+        const lanCountEl = document.getElementById('topo-lan-count');
+        if (lanCountEl) lanCountEl.textContent = `${onlineLan}/${totalLan} online`;
+
+        const serverOnline = s.dns?.running ? 'online' : (devServer ? (devServer.status === 'online' ? 'online' : 'offline') : 'online');
+        const nasState = devNas ? (devNas.status === 'online' ? 'online' : 'offline') : (utNas ? (utNas.last_alive ? 'online' : 'offline') : 'unknown');
+        const piholeState = devPihole ? (devPihole.status === 'online' ? 'online' : 'offline') : (utPihole ? (utPihole.last_alive ? 'online' : 'offline') : (s.blocking?.enabled === false ? 'paused' : 'unknown'));
+        const upState = cfUp || utCf?.last_alive ? 'online' : (utCf && utCf.last_alive === 0 ? 'offline' : 'unknown');
+
+        setDot('topo-dot-lan', onlineLan > 0 ? 'online' : 'unknown');
+        setDot('topo-dot-server', serverOnline);
+        setDot('topo-dot-nas', nasState);
+        setDot('topo-dot-pihole', piholeState);
+        setDot('topo-dot-upstream', upState);
+
+        const qpm = (Number(s.queries?.total || 0) / 1440).toFixed(1);
+        const nodeMeta = {
+          lan: {
+            title: 'LAN Clients',
+            ip: '192.168.68.0/22',
+            status: onlineLan > 0 ? `Online (${onlineLan}/${totalLan})` : 'Offline/Unknown',
+            rate: `${LQ.fmtNum(s.queries?.total || 0)} / 24h (${qpm}/min)`,
+            latency: 'LAN'
+          },
+          server: {
+            title: 'lquid-server',
+            ip: '192.168.68.100',
+            status: serverOnline === 'online' ? 'Online (GridHole Active)' : 'Offline/Unknown',
+            rate: devServer?.total_queries_24h != null ? `${LQ.fmtNum(devServer.total_queries_24h)} / 24h` : `${qpm}/min host`,
+            latency: '< 1 ms'
+          },
+          nas: {
+            title: 'QNAP NAS',
+            ip: '192.168.68.65',
+            status: nasState === 'online' ? 'Online' : 'Offline/Unknown',
+            rate: devNas?.total_queries_24h != null ? `${LQ.fmtNum(devNas.total_queries_24h)} / 24h` : 'N/A',
+            latency: utNas?.last_rtt_ms != null ? `${utNas.last_rtt_ms} ms` : 'N/A'
+          },
+          pihole: {
+            title: 'Pi-hole DNS',
+            ip: '192.168.68.200',
+            status: piholeState === 'online' ? 'Online' : (piholeState === 'paused' ? 'Paused / Degraded' : 'Offline/Unknown'),
+            rate: devPihole?.total_queries_24h != null ? `${LQ.fmtNum(devPihole.total_queries_24h)} / 24h` : 'N/A',
+            latency: utPihole?.last_rtt_ms != null ? `${utPihole.last_rtt_ms} ms` : 'N/A'
+          },
+          upstream: {
+            title: 'Upstream DNS (Cloudflare)',
+            ip: '1.1.1.1',
+            status: upState === 'online' ? 'Online' : 'Offline/Unknown',
+            rate: cfUp ? `${LQ.fmtNum(cfUp.count)} / 24h` : 'N/A',
+            latency: utCf?.last_rtt_ms != null ? `${utCf.last_rtt_ms} ms` : 'N/A'
+          }
+        };
+
+        const pop = document.getElementById('dash-topo-popover');
+        const showPop = (key) => {
+          const info = nodeMeta[key];
+          if (!info || !pop) return;
+          pop.innerHTML = `
+            <div class="topo-popover-head">
+              <strong>${LQ.esc(info.title)}</strong>
+              <button class="btn btn-xs btn-ghost" id="topo-pop-close" type="button">&times;</button>
+            </div>
+            <div class="topo-popover-grid">
+              <span class="k">IP</span><span class="v">${LQ.esc(info.ip)}</span>
+              <span class="k">Status</span><span class="v">${LQ.esc(info.status)}</span>
+              <span class="k">24h Rate</span><span class="v">${LQ.esc(info.rate)}</span>
+              <span class="k">Latency</span><span class="v">${LQ.esc(info.latency)}</span>
+            </div>`;
+          pop.classList.remove('hidden');
+          const cBtn = document.getElementById('topo-pop-close');
+          if (cBtn) cBtn.onclick = () => pop.classList.add('hidden');
+        };
+        topoWrap.querySelectorAll('[data-topo-node]').forEach((g) => {
+          g.onclick = () => showPop(g.dataset.topoNode);
+          g.onmouseenter = () => showPop(g.dataset.topoNode);
+        });
+      }
 
       const tyEl = document.getElementById('chart-types');
       const upEl = document.getElementById('chart-upstreams');
@@ -461,13 +669,13 @@
 
         document.getElementById('top-cli-body').innerHTML = tp.topClients.length
           ? tp.topClients.map((c) => `
-            <tr class="${c.device_id ? 'clickable' : ''}" ${c.device_id ? `data-inspect-id="${c.device_id}"` : ''}>
+            <tr class="clickable" ${c.device_id ? `data-inspect-id="${c.device_id}"` : `data-inspect-ip="${LQ.esc(c.client_ip)}"`}>
               <td>
                 <div><strong>${LQ.esc(c.name || c.client_ip)}</strong></div>
                 <div class="small-text muted mono">${LQ.esc(c.client_ip)}${c.vendor ? ' &bull; ' + LQ.esc(c.vendor) : ''}</div>
               </td>
-              <td>${LQ.fmtNum(c.total)}</td>
-              <td><span style="color:var(--danger);font-weight:600;">${LQ.fmtNum(c.blocked)}</span></td>
+              <td class="mono">${LQ.fmtNum(c.total)}</td>
+              <td class="mono"><span style="color:var(--danger);font-weight:600;">${LQ.fmtNum(c.blocked)}</span></td>
             </tr>`).join('')
           : '<tr><td colspan="3" class="muted">No client queries yet.</td></tr>';
 
@@ -482,6 +690,13 @@
         });
         el.querySelectorAll('[data-inspect-id]').forEach((row) => {
           row.onclick = () => LQ.openDeviceInspector(Number(row.dataset.inspectId));
+        });
+        el.querySelectorAll('[data-inspect-ip]').forEach((row) => {
+          row.onclick = () => {
+            if (typeof LQ.openClientInspectorByIp === 'function') {
+              LQ.openClientInspectorByIp(row.dataset.inspectIp);
+            }
+          };
         });
       }
 
@@ -706,6 +921,43 @@
       const openSsl = document.getElementById('dash-open-ssl');
       const openSnmp = document.getElementById('dash-open-snmp');
       const openThreat = document.getElementById('dash-open-threat');
+      const topoAnimBtn = document.getElementById('dash-topo-anim-btn');
+      const topoExpandBtn = document.getElementById('dash-topo-expand-btn');
+      const topoWrap = document.getElementById('dash-topo-wrap');
+      if (topoAnimBtn && topoWrap) {
+        topoAnimBtn.onclick = () => {
+          const paused = topoWrap.classList.toggle('paused');
+          topoAnimBtn.textContent = paused ? 'Resume Flow' : 'Pause Flow';
+        };
+      }
+      if (topoExpandBtn) topoExpandBtn.onclick = () => LQ.navigate('topology');
+
+      const otModeBtn = document.getElementById('dash-ot-mode-btn');
+      if (otModeBtn) {
+        const curMode = window.__lqOtMode || 'bar';
+        otModeBtn.textContent = curMode === 'area' ? 'Stacked Bar' : 'Area View';
+        otModeBtn.onclick = () => {
+          window.__lqOtMode = (window.__lqOtMode || 'bar') === 'bar' ? 'area' : 'bar';
+          otModeBtn.textContent = window.__lqOtMode === 'area' ? 'Stacked Bar' : 'Area View';
+          const c = document.getElementById('chart-overtime');
+          if (c && window.__lqOtBuckets) {
+            LQ.drawOvertimeChart(c, window.__lqOtBuckets, { mode: window.__lqOtMode, visible: window.__lqOtVis });
+          }
+        };
+      }
+      el.querySelectorAll('[data-ot-ds]').forEach((pill) => {
+        const ds = pill.dataset.otDs;
+        window.__lqOtVis = window.__lqOtVis || { permitted: true, cached: true, blocked: true };
+        pill.classList.toggle('is-off', window.__lqOtVis[ds] === false);
+        pill.onclick = () => {
+          window.__lqOtVis[ds] = window.__lqOtVis[ds] === false;
+          pill.classList.toggle('is-off', window.__lqOtVis[ds] === false);
+          const c = document.getElementById('chart-overtime');
+          if (c && window.__lqOtBuckets) {
+            LQ.drawOvertimeChart(c, window.__lqOtBuckets, { mode: window.__lqOtMode || 'bar', visible: window.__lqOtVis });
+          }
+        };
+      });
       if (kpiLan) kpiLan.onclick = () => LQ.navigate('lan-devices');
       if (kpiAlert) kpiAlert.onclick = () => LQ.navigate('lan-devices');
       if (openTail) openTail.onclick = () => LQ.navigate('taillog');
@@ -1505,10 +1757,13 @@
 
   /* ==================== Local DNS & CNAME ==================== */
   v['local-dns'] = async function (el) {
-    const [{ records: dnsRecs }, { records: cnames }] = await Promise.all([
+    const [{ records: dnsRecs }, { records: cnames }, httpsRes] = await Promise.all([
       LQ.api('GET', '/api/local-dns'),
-      LQ.api('GET', '/api/local-cname')
+      LQ.api('GET', '/api/local-cname'),
+      LQ.api('GET', '/api/local-dns/https-routes').catch(() => ({ available: false, routes: [] }))
     ]);
+    const httpsRoutes = httpsRes?.routes || [];
+    const httpsByDomain = new Map(httpsRoutes.map((r) => [String(r.domain || '').toLowerCase(), r]));
     const TLD_PRESETS = [
       { ext: '.lan', label: '.lan (Default LAN)' },
       { ext: '.l8', label: '.l8 (LQUID8)' },
@@ -1534,7 +1789,7 @@
 
     el.innerHTML = `
       <div class="page-header">
-        <div><h2>Local DNS &amp; CNAME Records</h2><div class="page-sub">Resolve local homelab hostnames without external lookups (auto-generates reverse PTR)</div></div>
+        <div><h2>Local DNS &amp; HTTPS Routes</h2><div class="page-sub">Manage local A/AAAA records, CNAME aliases, and Caddy HTTPS reverse-proxy routes</div></div>
       </div>
 
       <div class="grid-2">
@@ -1566,9 +1821,10 @@
                 ${dnsRecs.length ? dnsRecs.map((r) => {
                   const targetLabel = r.port ? `${r.ip}:${r.port}` : r.ip;
                   const openHref = r.port ? `http://${r.domain}:${r.port}/` : '';
+                  const hRoute = httpsByDomain.get(String(r.domain || '').toLowerCase());
                   return `
                   <tr>
-                    <td class="mono">${openHref ? `<a href="${LQ.esc(openHref)}" target="_blank" rel="noopener noreferrer">${LQ.esc(r.domain)}:${r.port} &#8599;</a>` : LQ.esc(r.domain)}</td>
+                    <td class="mono">${openHref ? `<a href="${LQ.esc(openHref)}" target="_blank" rel="noopener noreferrer">${LQ.esc(r.domain)}:${r.port} &#8599;</a>` : LQ.esc(r.domain)} ${hRoute ? `<a href="${LQ.esc(hRoute.url)}" target="_blank" rel="noopener noreferrer" class="pill pill-green" style="margin-left:4px;">HTTPS &#8599;</a>` : ''}</td>
                     <td><code>${LQ.esc(r.record_type)}</code></td>
                     <td class="mono">${LQ.esc(targetLabel)}</td>
                     <td><button class="btn btn-xs btn-danger" data-del-ldns="${r.id}">Delete</button></td>
@@ -1599,6 +1855,62 @@
               </tbody>
             </table>
           </div>
+        </div>
+      </div>
+
+      <div class="card" style="margin-top:16px;">
+        <div class="card-header">
+          <div>
+            <h3 class="card-title">HTTPS Reverse Proxy Routes (<code>caddy-proxy</code>)</h3>
+            <div class="small-text muted">Add, edit, or remove <code>https://</code> domains served on <code>:443</code> (auto-reloads <code>caddy-proxy</code>)</div>
+          </div>
+          <span class="pill ${httpsRes?.available ? 'pill-green' : 'pill-amber'}">${httpsRes?.available ? `${httpsRoutes.length} HTTPS Routes Active` : 'Caddyfile Not Mounted'}</span>
+        </div>
+        ${httpsRes?.available ? `
+          <form id="https-route-form" class="form-grid" style="margin-bottom:12px;">
+            <input type="hidden" id="hroute-orig-dom" value="">
+            <label class="field">HTTPS Domain
+              <input type="text" id="hroute-dom" required placeholder="app.l8">
+            </label>
+            <label class="field">Backend Target (IP:Port)
+              <input type="text" id="hroute-target" required placeholder="127.0.0.1:8085">
+            </label>
+            <label class="field">Proxy Bind IP
+              <input type="text" id="hroute-bind" required value="192.168.68.100">
+            </label>
+            <label class="field">TLS Mode
+              <input type="text" id="hroute-tls" required value="internal">
+            </label>
+            <div style="display:flex;align-items:flex-end;gap:8px;grid-column:1 / -1;flex-wrap:wrap;">
+              <label class="inline-check small-text" id="hroute-dns-wrap">
+                <input type="checkbox" id="hroute-create-dns" checked> Also create GridHole DNS A-Record
+              </label>
+              <button class="btn btn-primary btn-sm" id="hroute-submit-btn" type="submit">Add HTTPS Route</button>
+              <button class="btn btn-sm hidden" id="hroute-cancel-btn" type="button">Cancel Edit</button>
+            </div>
+          </form>` : ''}
+        <div class="table-wrap">
+          <table>
+            <thead><tr><th>Full HTTPS URL</th><th>Domain</th><th>Backend Target</th><th>Proxy Bind / TLS</th><th>GridHole DNS</th><th>Actions</th></tr></thead>
+            <tbody>
+              ${httpsRoutes.length ? httpsRoutes.map((r) => `
+                <tr>
+                  <td class="mono"><a href="${LQ.esc(r.url)}" target="_blank" rel="noopener noreferrer" style="color:#34d399;">${LQ.esc(r.url)} &#8599;</a></td>
+                  <td class="mono">${LQ.esc(r.domain)}</td>
+                  <td class="mono small-text">${LQ.esc(r.target)}</td>
+                  <td class="mono small-text muted">${LQ.esc(r.bind)}:443 &bull; tls ${LQ.esc(r.tls)}</td>
+                  <td>
+                    ${r.dnsMatched
+                      ? `<span class="pill pill-green">${LQ.esc(r.dnsTarget)}</span>`
+                      : `<button class="btn btn-xs btn-primary" data-add-https-dns="${LQ.esc(r.domain)}" data-bind-ip="${LQ.esc(r.bind)}" type="button">+ Add A-Record (${LQ.esc(r.bind)})</button>`}
+                  </td>
+                  <td class="row-gap">
+                    <button class="btn btn-xs" data-edit-hroute="${LQ.esc(r.domain)}" data-htarget="${LQ.esc(r.target)}" data-hbind="${LQ.esc(r.bind)}" data-htls="${LQ.esc(r.tls)}" type="button">Edit</button>
+                    <button class="btn btn-xs btn-danger" data-del-hroute="${LQ.esc(r.domain)}" type="button">Delete</button>
+                  </td>
+                </tr>`).join('') : '<tr><td colspan="6" class="muted">No HTTPS reverse proxy routes found.</td></tr>'}
+            </tbody>
+          </table>
         </div>
       </div>`;
 
@@ -1645,6 +1957,86 @@
     el.querySelectorAll('[data-del-lc]').forEach((b) => {
       b.onclick = async () => { await LQ.api('DELETE', `/api/local-cname/${b.dataset.delLc}`); v['local-dns'](el); };
     });
+    el.querySelectorAll('[data-add-https-dns]').forEach((b) => {
+      b.onclick = async () => {
+        try {
+          await LQ.api('POST', '/api/local-dns', { domain: b.dataset.addHttpsDns, ip: b.dataset.bindIp || '192.168.68.100' });
+          LQ.toast(`Added DNS A-Record ${b.dataset.addHttpsDns} -> ${b.dataset.bindIp}`, 'success');
+          v['local-dns'](el);
+        } catch (err) { LQ.toast(err.message, 'error'); }
+      };
+    });
+    const hForm = document.getElementById('https-route-form');
+    if (hForm) {
+      const origEl = document.getElementById('hroute-orig-dom');
+      const domEl = document.getElementById('hroute-dom');
+      const targetEl = document.getElementById('hroute-target');
+      const bindEl = document.getElementById('hroute-bind');
+      const tlsEl = document.getElementById('hroute-tls');
+      const submitBtn = document.getElementById('hroute-submit-btn');
+      const cancelBtn = document.getElementById('hroute-cancel-btn');
+      const dnsWrap = document.getElementById('hroute-dns-wrap');
+
+      const resetForm = () => {
+        origEl.value = '';
+        domEl.value = '';
+        targetEl.value = '';
+        bindEl.value = '192.168.68.100';
+        tlsEl.value = 'internal';
+        submitBtn.textContent = 'Add HTTPS Route';
+        cancelBtn.classList.add('hidden');
+        dnsWrap.classList.remove('hidden');
+      };
+      cancelBtn.onclick = resetForm;
+
+      hForm.onsubmit = async (e) => {
+        e.preventDefault();
+        try {
+          const orig = origEl.value.trim();
+          const payload = {
+            domain: domEl.value.trim(),
+            target: targetEl.value.trim(),
+            bind: bindEl.value.trim(),
+            tls: tlsEl.value.trim(),
+            createDns: document.getElementById('hroute-create-dns')?.checked
+          };
+          if (orig) {
+            await LQ.api('PUT', `/api/local-dns/https-routes/${encodeURIComponent(orig)}`, payload);
+            LQ.toast(`Updated https://${payload.domain} & reloaded caddy-proxy`, 'success');
+          } else {
+            await LQ.api('POST', '/api/local-dns/https-routes', payload);
+            LQ.toast(`Added https://${payload.domain} & reloaded caddy-proxy`, 'success');
+          }
+          v['local-dns'](el);
+        } catch (err) { LQ.toast(err.message, 'error'); }
+      };
+
+      el.querySelectorAll('[data-edit-hroute]').forEach((b) => {
+        b.onclick = () => {
+          origEl.value = b.dataset.editHroute;
+          domEl.value = b.dataset.editHroute;
+          targetEl.value = b.dataset.htarget;
+          bindEl.value = b.dataset.hbind || '192.168.68.100';
+          tlsEl.value = b.dataset.htls || 'internal';
+          submitBtn.textContent = 'Save HTTPS Route';
+          cancelBtn.classList.remove('hidden');
+          dnsWrap.classList.add('hidden');
+          domEl.focus();
+        };
+      });
+
+      el.querySelectorAll('[data-del-hroute]').forEach((b) => {
+        b.onclick = async () => {
+          const dom = b.dataset.delHroute;
+          if (!confirm(`Delete HTTPS route https://${dom} from Caddyfile?`)) return;
+          try {
+            await LQ.api('DELETE', `/api/local-dns/https-routes/${encodeURIComponent(dom)}`);
+            LQ.toast(`Deleted https://${dom} & reloaded caddy-proxy`, 'success');
+            v['local-dns'](el);
+          } catch (err) { LQ.toast(err.message, 'error'); }
+        };
+      });
+    }
   };
 
   /* ==================== DHCP Server & Leases ==================== */
@@ -1719,48 +2111,6 @@
               </tbody>
             </table>
           </div>
-        </div>
-      </div>
-
-      <div class="card stack-md">
-        <div>
-          <div class="row-gap">
-            <h3 class="card-title" style="margin-bottom:2px;">Docker &amp; Local App URL Routes (A-Record + Reverse Proxy)</h3>
-            <span class="pill ${proxy80Active ? 'pill-green' : 'pill-amber'}">${proxy80Active ? 'Port 80 Active (No Port Needed)' : `Port 80 Busy on Host (Using ${portSuffix || ':80'})`}</span>
-          </div>
-          <div class="small-text muted">Map a custom URL (like <code>portainer.lan</code>) to a Docker address (like <code>http://192.168.68.100:9000/</code>). Automatically creates the DNS A-Record and proxies traffic.${proxy80Active ? '' : ' Free port 80 on the host to drop the port number completely.'}</div>
-        </div>
-        <form id="lroute-form" class="form-grid">
-          <label class="field">Custom Name / Domain
-            <div class="row-gap" style="gap:6px;flex-wrap:nowrap;">
-              <input type="text" id="lroute-dom" required placeholder="portainer" style="flex:1;min-width:110px;">
-              <select id="lroute-tld" style="width:auto;min-width:130px;">
-                ${TLD_PRESETS.map((p) => `<option value="${LQ.esc(p.ext)}" ${p.ext === defaultTld ? 'selected' : ''}>${LQ.esc(p.label)}</option>`).join('')}
-              </select>
-              <button class="btn btn-xs" id="lroute-set-def" type="button" title="Save selected suffix as your default">Set Default</button>
-            </div>
-            <div class="small-text muted mono" id="lroute-preview" style="margin-top:4px;"></div>
-          </label>
-          <label class="field">Target Docker URL<input type="text" id="lroute-url" required placeholder="http://192.168.68.100:9000/"></label>
-          <label class="field">Note (optional)<input type="text" id="lroute-note" placeholder="Portainer Web UI"></label>
-          <div style="display:flex;align-items:flex-end;"><button class="btn btn-primary btn-sm" type="submit">Add App Route</button></div>
-        </form>
-        <div class="table-wrap">
-          <table>
-            <thead><tr><th>Custom URL</th><th>Target Docker URL</th><th>Note</th><th></th></tr></thead>
-            <tbody>
-              ${appRoutes.length ? appRoutes.map((r) => {
-                const customHref = `${window.location.protocol}//${r.domain}${portSuffix}/`;
-                return `
-                  <tr>
-                    <td class="mono"><a href="${LQ.esc(customHref)}" target="_blank" rel="noopener noreferrer">${LQ.esc(customHref)} &#8599;</a></td>
-                    <td class="mono small-text"><a href="${LQ.esc(r.target_url)}" target="_blank" rel="noopener noreferrer">${LQ.esc(r.target_url)}</a></td>
-                    <td class="small-text muted">${LQ.esc(r.comment || '-')}</td>
-                    <td><button class="btn btn-xs btn-danger" data-del-lroute="${r.id}">Delete</button></td>
-                  </tr>`;
-              }).join('') : '<tr><td colspan="4" class="muted">No Docker / Local App URL routes configured yet.</td></tr>'}
-            </tbody>
-          </table>
         </div>
       </div>`;
 

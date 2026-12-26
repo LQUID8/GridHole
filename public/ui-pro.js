@@ -882,4 +882,316 @@
       v['security-guard'](el);
     }, 10000);
   };
+
+  /* ==================== Firewall (UFW) & Fail2Ban Manager ==================== */
+  let fwLiveTimer = null;
+  v.firewall = async function (el) {
+    if (fwLiveTimer) { clearInterval(fwLiveTimer); fwLiveTimer = null; }
+    const data = await LQ.api('GET', '/api/firewall/overview');
+    const ufw = data.ufw || { available: false, active: false, rules: [], defaults: {}, testMode: { active: false } };
+    const logs = data.logs || { totalBlocks: 0, topAttackers: [], topPorts: [], recentEvents: [] };
+    const fail2ban = data.fail2ban || { available: false, jails: [] };
+    const snapshots = data.snapshots || [];
+
+    const testSecLeft = ufw.testMode?.active ? Math.max(0, Math.ceil((ufw.testMode.expiresAt - Date.now()) / 1000)) : 0;
+
+    el.innerHTML = `
+      <div class="page-header">
+        <div>
+          <div class="row-gap">
+            <h2>Firewall (UFW) &amp; Intrusion Guard</h2>
+            <span class="pill ${ufw.active ? 'pill-green' : 'pill-red'}">${ufw.available ? (ufw.active ? 'UFW Active' : 'UFW Inactive') : 'UFW Unavailable'}</span>
+            <span class="pill pill-green"><span class="dot dot-green"></span> Live (5s)</span>
+          </div>
+          <div class="page-sub">Manage UFW rules with 60s auto-rollback Test Mode, live blocked-packet analytics, Time Machine snapshots &amp; Fail2Ban</div>
+        </div>
+        <div class="row-gap">
+          ${LQ.isAdmin() && ufw.available ? `
+            <button class="btn btn-sm ${ufw.active ? 'btn-danger' : 'btn-primary'}" id="fw-toggle-btn" type="button">${ufw.active ? 'Disable UFW' : 'Enable UFW'}</button>
+            <button class="btn btn-sm" id="fw-snap-btn" type="button">Save Snapshot</button>
+          ` : ''}
+        </div>
+      </div>
+
+      ${!ufw.available ? `<div class="form-error">${LQ.esc(ufw.reason || 'UFW is not reachable in this container.')}</div>` : ''}
+
+      ${ufw.testMode?.active ? `
+        <div class="card" style="border-color:var(--warning);background:rgba(245,158,11,0.12);">
+          <div class="row-gap" style="justify-content:space-between;flex-wrap:wrap;">
+            <div>
+              <strong>Test Mode Active — Auto-Rollback in <span id="fw-test-sec">${testSecLeft}</span>s</strong>
+              <div class="small-text muted">Rule applied: <code>${LQ.esc(ufw.testMode.summary || '')}</code></div>
+            </div>
+            <div class="row-gap">
+              <button class="btn btn-sm btn-primary" id="fw-confirm-test" type="button">Confirm &amp; Keep Rule</button>
+              <button class="btn btn-sm btn-danger" id="fw-rollback-test" type="button">Rollback Now</button>
+            </div>
+          </div>
+        </div>
+      ` : ''}
+
+      <div class="stats-grid" style="grid-template-columns:repeat(auto-fit,minmax(170px,1fr));">
+        <div class="stat-card">
+          <div class="stat-label">Active Rules</div>
+          <div class="stat-value">${ufw.rules?.length || 0}</div>
+          <div class="stat-sub">Default In: <strong>${LQ.esc(ufw.defaults?.incoming || 'deny')}</strong> &bull; Out: <strong>${LQ.esc(ufw.defaults?.outgoing || 'allow')}</strong></div>
+        </div>
+        <div class="stat-card">
+          <div class="stat-label">Recent UFW Blocks</div>
+          <div class="stat-value" style="color:${logs.totalBlocks > 0 ? 'var(--warning)' : 'var(--accent)'};">${LQ.fmtNum(logs.totalBlocks || 0)}</div>
+          <div class="stat-sub">${LQ.esc(ufw.logging || 'logging')}</div>
+        </div>
+        <div class="stat-card">
+          <div class="stat-label">Top Blocked Source</div>
+          <div class="stat-value mono" style="font-size:1.05rem;">${LQ.esc(logs.topAttackers?.[0]?.ip || 'None')}</div>
+          <div class="stat-sub">${logs.topAttackers?.[0] ? `${logs.topAttackers[0].count} blocked hits` : 'Clean'}</div>
+        </div>
+        <div class="stat-card">
+          <div class="stat-label">Time Machine Snapshots</div>
+          <div class="stat-value">${snapshots.length}</div>
+          <div class="stat-sub">Saved UFW rule states</div>
+        </div>
+      </div>
+
+      ${LQ.isAdmin() && ufw.available ? `
+        <div class="card stack-md">
+          <h3 class="card-title" style="margin-bottom:0;">Add Firewall Rule</h3>
+          <form id="fw-add-form" class="form-grid">
+            <label class="field">Action
+              <select id="fw-act">
+                <option value="allow">ALLOW</option>
+                <option value="deny">DENY</option>
+                <option value="limit">LIMIT (Rate-limit brute force)</option>
+                <option value="reject">REJECT</option>
+              </select>
+            </label>
+            <label class="field">Direction
+              <select id="fw-dir">
+                <option value="in">Inbound (IN)</option>
+                <option value="out">Outbound (OUT)</option>
+              </select>
+            </label>
+            <label class="field">Port / Range (optional)<input type="text" id="fw-port" placeholder="e.g. 22, 8085, or 8000:8100"></label>
+            <label class="field">Protocol
+              <select id="fw-proto">
+                <option value="any">TCP &amp; UDP</option>
+                <option value="tcp">TCP</option>
+                <option value="udp">UDP</option>
+              </select>
+            </label>
+            <label class="field">Source IP / CIDR<input type="text" id="fw-from" value="any" placeholder="any or 192.168.68.0/24"></label>
+            <label class="field">Comment<input type="text" id="fw-comment" placeholder="e.g. Allow LAN SSH"></label>
+            <div class="row-gap" style="align-items:flex-end;grid-column:1 / -1;justify-content:space-between;">
+              <label class="inline-check small-text">
+                <input type="checkbox" id="fw-test-mode" checked> 60s Safe Test Mode (auto-rolls back if not confirmed)
+              </label>
+              <button class="btn btn-primary btn-sm" type="submit">Apply Firewall Rule</button>
+            </div>
+          </form>
+        </div>
+      ` : ''}
+
+      <div class="card stack-md">
+        <h3 class="card-title" style="margin-bottom:0;">Active UFW Rules (${ufw.rules?.length || 0})</h3>
+        <div class="table-wrap">
+          <table>
+            <thead><tr><th>#</th><th>To / Port</th><th>Action</th><th>From</th><th>Comment</th><th></th></tr></thead>
+            <tbody>
+              ${(ufw.rules || []).length ? ufw.rules.map((r) => {
+                const pillCls = r.action.startsWith('ALLOW') ? 'pill-green' : (r.action.startsWith('LIMIT') ? 'pill-amber' : 'pill-red');
+                return `
+                  <tr>
+                    <td class="mono muted">${r.num}</td>
+                    <td class="mono"><strong>${LQ.esc(r.to)}</strong>${r.v6 ? ' <span class="pill">IPv6</span>' : ''}</td>
+                    <td><span class="pill ${pillCls}">${LQ.esc(r.action)}</span></td>
+                    <td class="mono small-text">${LQ.esc(r.from)}</td>
+                    <td class="small-text muted">${LQ.esc(r.comment || '-')}</td>
+                    <td>${LQ.isAdmin() ? `<button class="btn btn-xs btn-danger fw-del" data-num="${r.num}" type="button">Delete</button>` : ''}</td>
+                  </tr>`;
+              }).join('') : '<tr><td colspan="6" class="muted">No UFW rules configured.</td></tr>'}
+            </tbody>
+          </table>
+        </div>
+      </div>
+
+      <div class="grid-2">
+        <div class="card stack-md">
+          <h3 class="card-title" style="margin-bottom:0;">Top Blocked Attackers &amp; Ports</h3>
+          <div class="grid-2" style="gap:10px;">
+            <div>
+              <div class="small-text muted" style="font-weight:700;margin-bottom:6px;">Top Source IPs</div>
+              ${(logs.topAttackers || []).length ? logs.topAttackers.map((a) => `
+                <div class="row-gap" style="justify-content:space-between;padding:4px 0;border-bottom:1px solid var(--border);">
+                  <span class="mono small-text">${LQ.esc(a.ip)}</span>
+                  <div class="row-gap">
+                    <span class="pill pill-red">${a.count}</span>
+                    ${LQ.isAdmin() ? `<button class="btn btn-xs btn-danger fw-ban-ip" data-ip="${LQ.esc(a.ip)}" type="button">Deny</button>` : ''}
+                  </div>
+                </div>`).join('') : '<div class="small-text muted">No blocked IPs in log</div>'}
+            </div>
+            <div>
+              <div class="small-text muted" style="font-weight:700;margin-bottom:6px;">Top Targeted Ports</div>
+              ${(logs.topPorts || []).length ? logs.topPorts.map((p) => `
+                <div class="row-gap" style="justify-content:space-between;padding:4px 0;border-bottom:1px solid var(--border);">
+                  <span class="mono small-text">${LQ.esc(p.port)}</span>
+                  <span class="pill pill-amber">${p.count}</span>
+                </div>`).join('') : '<div class="small-text muted">No blocked ports in log</div>'}
+            </div>
+          </div>
+        </div>
+
+        <div class="card stack-md">
+          <h3 class="card-title" style="margin-bottom:0;">Time Machine Snapshots &amp; Fail2Ban</h3>
+          <div class="table-wrap" style="max-height:220px;">
+            <table>
+              <thead><tr><th>Snapshot</th><th>Created</th><th>Action</th></tr></thead>
+              <tbody>
+                ${snapshots.length ? snapshots.map((s) => `
+                  <tr>
+                    <td><strong>${LQ.esc(s.name)}</strong><div class="small-text muted">${(s.summary || []).length} rules</div></td>
+                    <td class="small-text muted">${LQ.fmtRelTime(s.created_at)}</td>
+                    <td>
+                      <div class="row-gap">
+                        ${LQ.isAdmin() ? `<button class="btn btn-xs btn-primary fw-snap-rest" data-id="${s.id}" type="button">Restore</button>` : ''}
+                        ${LQ.isAdmin() ? `<button class="btn btn-xs btn-danger fw-snap-del" data-id="${s.id}" type="button">Del</button>` : ''}
+                      </div>
+                    </td>
+                  </tr>`).join('') : '<tr><td colspan="3" class="muted">No UFW snapshots saved yet.</td></tr>'}
+              </tbody>
+            </table>
+          </div>
+          <div style="border-top:1px solid var(--border);padding-top:10px;">
+            <div class="small-text" style="font-weight:700;margin-bottom:4px;">Fail2Ban Status</div>
+            ${!fail2ban.available ? `<div class="small-text muted">${LQ.esc(fail2ban.reason || 'Not active on host')}</div>` : `
+              ${(fail2ban.jails || []).map((j) => `
+                <div class="row-gap" style="justify-content:space-between;padding:4px 0;">
+                  <span><strong>${LQ.esc(j.name)}</strong> (${j.currentlyBanned} banned)</span>
+                  <div class="row-gap">${j.bannedIps.map((ip) => `<button class="btn btn-xs fw-unban" data-jail="${LQ.esc(j.name)}" data-ip="${LQ.esc(ip)}" type="button">Unban ${LQ.esc(ip)}</button>`).join('')}</div>
+                </div>`).join('') || '<div class="small-text muted">No active Fail2Ban jails</div>'}
+            `}
+          </div>
+        </div>
+      </div>
+
+      <div class="card stack-md">
+        <h3 class="card-title" style="margin-bottom:0;">Live UFW Blocked Packet Log</h3>
+        <div class="table-wrap" style="max-height:320px;">
+          <table>
+            <thead><tr><th>Time</th><th>Action</th><th>Iface</th><th>Source IP</th><th>Destination</th><th>Port / Proto</th></tr></thead>
+            <tbody>
+              ${(logs.recentEvents || []).length ? logs.recentEvents.slice(0, 60).map((ev) => `
+                <tr>
+                  <td class="small-text muted mono">${LQ.esc(ev.ts)}</td>
+                  <td><span class="pill ${ev.action === 'BLOCK' ? 'pill-red' : 'pill-blue'}">${LQ.esc(ev.action)}</span></td>
+                  <td class="mono small-text">${LQ.esc(ev.iface || '-')}</td>
+                  <td class="mono small-text">${LQ.esc(ev.src)}${ev.spt ? ':' + ev.spt : ''}</td>
+                  <td class="mono small-text">${LQ.esc(ev.dst)}</td>
+                  <td class="mono small-text">${LQ.esc(ev.dpt || '-')} / ${LQ.esc(ev.proto || '-')}</td>
+                </tr>`).join('') : '<tr><td colspan="6" class="muted">No UFW log entries found in /var/log/ufw.log.</td></tr>'}
+            </tbody>
+          </table>
+        </div>
+      </div>`;
+
+    const toggleBtn = document.getElementById('fw-toggle-btn');
+    if (toggleBtn) {
+      toggleBtn.onclick = async () => {
+        await LQ.api('POST', '/api/firewall/toggle', { enabled: !ufw.active });
+        LQ.toast(`UFW ${!ufw.active ? 'enabled' : 'disabled'}`, 'success');
+        v.firewall(el);
+      };
+    }
+
+    const snapBtn = document.getElementById('fw-snap-btn');
+    if (snapBtn) {
+      snapBtn.onclick = async () => {
+        await LQ.api('POST', '/api/firewall/snapshots', {});
+        LQ.toast('UFW snapshot saved', 'success');
+        v.firewall(el);
+      };
+    }
+
+    const confirmBtn = document.getElementById('fw-confirm-test');
+    if (confirmBtn) {
+      confirmBtn.onclick = async () => {
+        await LQ.api('POST', '/api/firewall/test/confirm', {});
+        LQ.toast('Firewall rule confirmed & kept', 'success');
+        v.firewall(el);
+      };
+    }
+    const rollbackBtn = document.getElementById('fw-rollback-test');
+    if (rollbackBtn) {
+      rollbackBtn.onclick = async () => {
+        await LQ.api('POST', '/api/firewall/test/rollback', {});
+        LQ.toast('Test rule rolled back', 'info');
+        v.firewall(el);
+      };
+    }
+
+    const addForm = document.getElementById('fw-add-form');
+    if (addForm) {
+      addForm.onsubmit = async (e) => {
+        e.preventDefault();
+        try {
+          await LQ.api('POST', '/api/firewall/rules', {
+            action: document.getElementById('fw-act').value,
+            direction: document.getElementById('fw-dir').value,
+            port: document.getElementById('fw-port').value.trim(),
+            proto: document.getElementById('fw-proto').value,
+            from: document.getElementById('fw-from').value.trim() || 'any',
+            comment: document.getElementById('fw-comment').value.trim(),
+            testMode: document.getElementById('fw-test-mode').checked
+          });
+          LQ.toast('Firewall rule applied', 'success');
+          v.firewall(el);
+        } catch (err) { LQ.toast(err.message, 'error'); }
+      };
+    }
+
+    el.querySelectorAll('.fw-del').forEach((b) => {
+      b.onclick = async () => {
+        await LQ.api('DELETE', `/api/firewall/rules/${b.dataset.num}`);
+        LQ.toast(`Rule #${b.dataset.num} deleted`, 'success');
+        v.firewall(el);
+      };
+    });
+    el.querySelectorAll('.fw-ban-ip').forEach((b) => {
+      b.onclick = async () => {
+        await LQ.api('POST', '/api/firewall/rules', { action: 'deny', direction: 'in', from: b.dataset.ip, comment: 'Blocked from UFW log', testMode: false });
+        LQ.toast(`Blocked ${b.dataset.ip} in UFW`, 'success');
+        v.firewall(el);
+      };
+    });
+    el.querySelectorAll('.fw-snap-rest').forEach((b) => {
+      b.onclick = async () => {
+        await LQ.api('POST', `/api/firewall/snapshots/${b.dataset.id}/restore`, {});
+        LQ.toast('UFW snapshot restored', 'success');
+        v.firewall(el);
+      };
+    });
+    el.querySelectorAll('.fw-snap-del').forEach((b) => {
+      b.onclick = async () => {
+        await LQ.api('DELETE', `/api/firewall/snapshots/${b.dataset.id}`);
+        v.firewall(el);
+      };
+    });
+    el.querySelectorAll('.fw-unban').forEach((b) => {
+      b.onclick = async () => {
+        await LQ.api('POST', '/api/firewall/fail2ban/unban', { jail: b.dataset.jail, ip: b.dataset.ip });
+        LQ.toast(`Unbanned ${b.dataset.ip}`, 'success');
+        v.firewall(el);
+      };
+    });
+
+    fwLiveTimer = setInterval(() => {
+      if (LQ.state.route !== 'firewall' || !document.getElementById('fw-act')) {
+        clearInterval(fwLiveTimer);
+        fwLiveTimer = null;
+        return;
+      }
+      const activeEl = document.activeElement;
+      if (activeEl && (activeEl.tagName === 'INPUT' || activeEl.tagName === 'SELECT')) return;
+      v.firewall(el);
+    }, 5000);
+  };
 })(window.LQ);

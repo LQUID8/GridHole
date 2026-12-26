@@ -19,7 +19,7 @@ function getAuthHeader() {
   if (chosen) {
     const secret = fs.readFileSync(chosen, 'utf8').trim();
     if (secret) {
-      const tok = jwt.sign({ sub: 0, username: 'lquid8-cli', role: 'admin' }, secret, { expiresIn: '5m' });
+      const tok = jwt.sign({ sub: 0, username: 'lquid8-cli', role: 'admin', cli: true }, secret, { expiresIn: '5m' });
       return `Bearer ${tok}`;
     }
   }
